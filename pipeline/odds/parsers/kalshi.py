@@ -50,13 +50,14 @@ Use ``event_teams`` to recover display names / abbreviations per ``game_id``.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
 
+from bookfeeds_core.fees import KALSHI_TAKER_RATE as TAKER_FEE_RATE
+from bookfeeds_core.fees import kalshi_series_fee_coefficient as series_fee_coefficient
 from pipeline.contracts import GameLine, game_line
 from pipeline.model.fair import prob_to_american
 from pipeline.odds.ids import provisional_game_id as build_game_id
@@ -71,7 +72,6 @@ SERIES_BY_SPORT: dict[str, dict[str, str]] = {
 }
 MARKET_BY_SERIES: dict[str, str] = {s: m for per in SERIES_BY_SPORT.values() for m, s in per.items()}
 
-TAKER_FEE_RATE = 0.07
 MAX_WIDTH = MAX_QUOTE_WIDTH   # max yes bid/ask width for a market to be priced
 MAIN_TOL = 0.15    # main rung must have its home/over midpoint within 0.5 +/- MAIN_TOL
 
@@ -365,18 +365,6 @@ def parse(
                         for row in rows]
             out.extend(rows)
     return out
-
-
-def series_fee_coefficient(payload: Any) -> float | None:
-    series = payload.get("series") if isinstance(payload, dict) else None
-    if not isinstance(series, dict) or series.get("fee_type") not in ("quadratic", "quadratic_with_maker_fees"):
-        return None
-    multiplier = series.get("fee_multiplier")
-    try:
-        n = float(multiplier)
-    except (ValueError, TypeError):
-        return None
-    return TAKER_FEE_RATE * n if not isinstance(multiplier, bool) and math.isfinite(n) and 0 <= n <= 10 else None
 
 
 __all__ = [

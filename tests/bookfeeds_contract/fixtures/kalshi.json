@@ -1,0 +1,24 @@
+{
+  "series": {"series": {"ticker": "KXDEMO", "fee_type": "quadratic_with_maker_fees", "fee_multiplier": 1.5}},
+  "first": {
+    "cursor": "next-page",
+    "events": [
+      {
+        "event_ticker": "KXDEMO-E1",
+        "series_ticker": "KXDEMO",
+        "markets": [
+          {
+            "ticker": "KXDEMO-E1-A",
+            "yes_bid_dollars": "0.4140",
+            "yes_ask_dollars": "0.4260",
+            "updated_time": "2026-10-02T15:30:00-05:00",
+            "rules_primary": "If the event is canceled, the market is void.",
+            "rules_secondary": "Overtime counts.",
+            "rules_url": "https://example.test/kalshi/rules"
+          }
+        ]
+      }
+    ]
+  },
+  "last": {"cursor": "", "events": [{"event_ticker": "KXDEMO-E2", "series_ticker": "KXDEMO", "markets": []}]}
+}

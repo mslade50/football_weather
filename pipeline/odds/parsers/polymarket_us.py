@@ -9,6 +9,7 @@ import math
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from bookfeeds_core.fees import polymarket_taker_cost
 from pipeline.contracts import GameLine, game_line
 from pipeline.model.fair import prob_to_american
 from pipeline.odds.execution_evidence import polymarket_evidence
@@ -81,8 +82,8 @@ def parse(payload: dict, sport: str, *, scraped_at: datetime, run_id: str | None
                         continue
                     points = (line if long else -line) if kind == "spread" else None
                 price = ask if long else 1 - bid
-                cost = price + fee * price * (1 - price)
-                if not 0 < cost < 1:
+                cost = polymarket_taker_cost(price, fee)
+                if cost is None:
                     continue
                 mid = (bid + ask) / 2
                 ln_ = (game_line(sport=sport, game_id=gid, book=BOOK, market=kind, side=outcome,

@@ -28,21 +28,18 @@ from typing import Any
 
 import httpx
 
+from bookfeeds_core.prophetx import DEFAULT_BASE_URL, ProphetXClient
+from bookfeeds_core.prophetx import ProphetXConfigError as ProphetXConfigError
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, FatalScrapeError, book_enabled, get_with_retry, request_with_retry
+from pipeline.odds.base import BaseScraper, Capture, book_enabled
 from pipeline.odds.base import load_dotenv_once as _load_dotenv
 from pipeline.odds.parsers import prophetx as parser
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_URL = "https://cash.api.prophetx.co/partner"
 API_VERSION = "v3"
 MARKET_TYPES = "moneyline,spread,total"
 CHUNK = 100
-
-
-class ProphetXConfigError(FatalScrapeError):
-    """Raised when the supported API has not been configured."""
 
 
 def enabled() -> bool:
@@ -61,115 +58,32 @@ class ProphetXScraper(BaseScraper):
     def _initialize(self) -> None:
         _load_dotenv()
         self.base_url = (os.getenv("PROPHETX_API_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-        self.api_key = os.getenv("PROPHETX_API_KEY", "").strip()
-        self.access_key = os.getenv("PROPHETX_ACCESS_KEY", "").strip()
-        self.secret_key = os.getenv("PROPHETX_SECRET_KEY", "").strip()
-        # Prefer a complete access/secret pair so a stale affiliate key cannot
-        # shadow newly approved Trading API credentials (same rule as golf).
-        self.api_flavor = "mm" if self.access_key and self.secret_key else "affiliate"
-
-    # -- transport (golf-identical) -------------------------------------------------
-
-    async def _auth_headers(self, client: httpx.AsyncClient) -> dict[str, str]:
-        if self.access_key and self.secret_key:
-            response = await request_with_retry(
-                client, "POST", f"{self.base_url}/auth/login", label="prophetx", raise_status=False,
-                json={"access_key": self.access_key, "secret_key": self.secret_key},
-            )
-            if response.status_code == 401:
-                raise ProphetXConfigError("ProphetX API credentials were rejected")
-            response.raise_for_status()
-            token = _text(response.json().get("data", {}).get("access_token"))
-            if not token:
-                raise ProphetXConfigError("ProphetX login response did not contain an access token")
-            return {"Authorization": f"Bearer {token}"}
-        if self.api_key:
-            return {"Authorization": self.api_key}
-        raise ProphetXConfigError(
-            "ProphetX Market Data API is not configured; set PROPHETX_API_KEY "
-            "or PROPHETX_ACCESS_KEY and PROPHETX_SECRET_KEY"
+        self.api = ProphetXClient(
+            base_url=self.base_url, affiliate_version=API_VERSION,
+            api_key=os.getenv("PROPHETX_API_KEY", "").strip(),
+            access_key=os.getenv("PROPHETX_ACCESS_KEY", "").strip(),
+            secret_key=os.getenv("PROPHETX_SECRET_KEY", "").strip(),
         )
-
-    def _market_path(self, operation: str) -> str:
-        if self.api_flavor == "affiliate":
-            version = f"/{API_VERSION}" if operation == "get_multiple_markets" else ""
-            return f"{version}/affiliate/{operation}"
-        return f"/mm/{operation}"
-
-    async def _get_json(
-        self,
-        client: httpx.AsyncClient,
-        path: str,
-        headers: dict[str, str],
-        params: Any = None,
-    ) -> dict:
-        response = await get_with_retry(
-            client, f"{self.base_url}/{path.lstrip('/')}", label="prophetx", raise_status=False,
-            headers=headers, params=params)
-        if response.status_code == 401:
-            raise ProphetXConfigError("ProphetX Market Data API authorization failed")
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise ValueError(f"ProphetX {path} returned a non-object response")
-        return payload
-
-    @staticmethod
-    def _tournaments(payload: dict) -> list[dict]:
-        data = payload.get("data", {})
-        if isinstance(data, list):
-            return data
-        rows = data.get("tournaments", []) if isinstance(data, dict) else []
-        return rows if isinstance(rows, list) else []
-
-    @staticmethod
-    def _events(payload: dict) -> list[dict]:
-        data = payload.get("data", {})
-        if isinstance(data, list):
-            return data
-        if not isinstance(data, dict):
-            return []
-        rows = data.get("sport_events") or data.get("events") or []
-        return rows if isinstance(rows, list) else []
-
-    @staticmethod
-    def _markets_by_event(payload: dict) -> dict[str, list[dict]]:
-        data = payload.get("data", {})
-        if isinstance(data, dict):
-            return {str(eid): mks for eid, mks in data.items() if isinstance(mks, list)}
-        if not isinstance(data, list):
-            return {}
-        out: dict[str, list[dict]] = {}
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("markets"), list):
-                eid = _text(item.get("eventId") or item.get("event_id"))
-                out.setdefault(eid, []).extend(item["markets"])
-            else:
-                eid = _text(item.get("event_id") or item.get("eventId"))
-                out.setdefault(eid, []).append(item)
-        return out
 
     async def fetch_feed(self, sport: str) -> dict[str, Any]:
         """Return the raw-capture payload ``{"tournaments", "events", "markets"}`` for ``sport``."""
         async with httpx.AsyncClient(timeout=25.0, headers={"Accept": "application/json"}) as client:
-            headers = await self._auth_headers(client)
-            tournament_payload = await self._get_json(
-                client, self._market_path("get_tournaments"), headers, params={"has_active_events": "true"},
+            headers = await self.api.auth_headers(client)
+            tournament_payload = await self.api.get_json(
+                client, self.api.market_path("get_tournaments"), headers, params={"has_active_events": "true"},
             )
             tournaments = [
-                t for t in self._tournaments(tournament_payload) if parser.tournament_sport(t) == sport
+                t for t in self.api.tournaments(tournament_payload) if parser.tournament_sport(t) == sport
             ]
             events: list[dict] = []
             for tournament in tournaments:
                 tid = _text(tournament.get("id") or tournament.get("tournament_id"))
                 if not tid:
                     continue
-                event_payload = await self._get_json(
-                    client, self._market_path("get_sport_events"), headers, params={"tournament_id": tid},
+                event_payload = await self.api.get_json(
+                    client, self.api.market_path("get_sport_events"), headers, params={"tournament_id": tid},
                 )
-                for ev in self._events(event_payload):
+                for ev in self.api.events(event_payload):
                     ev.setdefault("tournament_name", _text(tournament.get("name")))
                     ev.setdefault("tournament_id", tournament.get("id"))
                     events.append(ev)
@@ -182,14 +96,14 @@ class ProphetXScraper(BaseScraper):
             for start in range(0, len(event_ids), CHUNK):
                 chunk = event_ids[start:start + CHUNK]
                 params: Any
-                if self.api_flavor == "affiliate":
+                if self.api.api_flavor == "affiliate":
                     params = [("event_ids", eid) for eid in chunk] + [("market_types", MARKET_TYPES)]
                 else:
                     params = {"event_ids": ",".join(chunk), "market_types": MARKET_TYPES}
-                market_payload = await self._get_json(
-                    client, self._market_path("get_multiple_markets"), headers, params=params,
+                market_payload = await self.api.get_json(
+                    client, self.api.market_path("get_multiple_markets"), headers, params=params,
                 )
-                for eid, mks in self._markets_by_event(market_payload).items():
+                for eid, mks in self.api.markets_by_event(market_payload).items():
                     markets.setdefault(eid, []).extend(mks)
         return {"tournaments": tournaments, "events": events, "markets": markets}
 

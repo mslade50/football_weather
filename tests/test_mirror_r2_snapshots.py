@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "mirror_r2_snapshots.sh"
@@ -61,57 +64,69 @@ printf 'bytes:%s' "$key" > "$dest"
 echo "ok ${CLOUDFLARE_API_TOKEN:-}" >&2
 exit 0
 """,
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     return path
 
 
-def _run(tmp: Path, keys: str, *, extra_env: dict[str, str] | None = None, wrangler: Path | None = None):
+def _bash() -> str:
+    if os.name == "nt" and (git := shutil.which("git")):
+        git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+        if git_bash.is_file():
+            return str(git_bash)
+    return "bash"
+
+
+def _run(tmp: Path, keys: str, *, wrangler: Path, extra_env: dict[str, str] | None = None,
+         modes: dict[str, str] | None = None):
     tmp.mkdir(parents=True, exist_ok=True)
     dest = tmp / "data"
     dest.mkdir()
     keys_file = tmp / "keys.txt"
-    keys_file.write_text(keys, encoding="utf-8")
+    keys_file.write_bytes(keys.encode("utf-8"))
     calls = tmp / "calls"
     spans = tmp / "spans"
     control = tmp / "control"
     calls.mkdir()
     spans.mkdir()
     control.mkdir()
+    for key, mode in (modes or {}).items():
+        target = control / key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(mode, encoding="utf-8")
     bin_dir = tmp / "bin"
     bin_dir.mkdir()
     npm = bin_dir / "npm"
-    npm.write_text("#!/usr/bin/env bash\necho npm-was-called > \"$NPM_MARKER\"\nexit 1\n", encoding="utf-8")
+    npm.write_text("#!/usr/bin/env bash\necho npm-was-called > \"$NPM_MARKER\"\nexit 1\n",
+                   encoding="utf-8", newline="\n")
     npm.chmod(npm.stat().st_mode | stat.S_IEXEC)
     env = os.environ.copy()
     env.update({
         "R2_BUCKET": "football-board",
         "EXPECTED_BUCKET": "football-board",
         "CLOUDFLARE_API_TOKEN": TOKEN,
-        "CALLS_DIR": str(calls),
-        "SPANS_DIR": str(spans),
-        "CONTROL": str(control),
+        "CALLS_DIR": calls.as_posix(),
+        "SPANS_DIR": spans.as_posix(),
+        "CONTROL": control.as_posix(),
+        "WRANGLER": wrangler.as_posix(),
         "MIRROR_PARALLEL": "8",
         "MIRROR_ATTEMPTS": "1",
         "MIRROR_RETRY_SLEEP": "0",
-        "NPM_MARKER": str(tmp / "npm-marker"),
+        "NPM_MARKER": (tmp / "npm-marker").as_posix(),
         "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
     })
-    if wrangler is not None:
-        env["WRANGLER"] = str(wrangler)
-    else:
-        env.pop("WRANGLER", None)
     if extra_env:
         env.update(extra_env)
     proc = subprocess.run(
-        ["bash", str(SCRIPT), str(keys_file), str(dest)],
+        [_bash(), SCRIPT.as_posix(), keys_file.as_posix(), dest.as_posix()],
         capture_output=True, text=True, env=env, check=False,
     )
     return proc, dest, calls, spans, control
 
 
-def test_parallel_fetch_writes_exact_bytes_at_the_listed_paths(tmp_path: Path):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_parallel_fetch_writes_exact_bytes_at_the_listed_paths(tmp_path: Path, newline: str):
     wrangler = _fake_wrangler(tmp_path)
     keys = [
         "snapshots/cfb/2026/1/20261101T000000Z.json",
@@ -119,7 +134,7 @@ def test_parallel_fetch_writes_exact_bytes_at_the_listed_paths(tmp_path: Path):
         "snapshots/cfb/2026/9/20261101T020000Z-bt.json",
     ]
     proc, dest, calls, spans, _ = _run(
-        tmp_path, "\n".join(keys) + "\n\n",
+        tmp_path, newline.join([*keys, "", ""]),
         wrangler=wrangler,
         extra_env={"MIRROR_PARALLEL": "4", "SLEEP_S": "0.4"},
     )
@@ -129,7 +144,7 @@ def test_parallel_fetch_writes_exact_bytes_at_the_listed_paths(tmp_path: Path):
         assert (dest / key).read_text(encoding="utf-8") == f"bytes:{key}"
     argv = sorted(p.read_text(encoding="utf-8").strip() for p in calls.iterdir())
     assert argv == sorted(
-        f"r2 object get football-board/{key} --file={dest / key} --remote" for key in keys
+        f"r2 object get football-board/{key} --file={(dest / key).as_posix()} --remote" for key in keys
     )
     intervals = []
     for path in spans.iterdir():
@@ -196,45 +211,4 @@ def test_missing_wrangler_binary_fails_before_npm_when_path_is_set(tmp_path: Pat
 
 def _run_with_modes(tmp: Path, wrangler: Path, modes: dict[str, str], *, extra_env: dict[str, str] | None = None):
     """Same as ``_run``, with per-key fake-wrangler modes planted before the script starts."""
-    # Reimplement the small setup so mode files exist before exec.
-    tmp.mkdir(parents=True, exist_ok=True)
-    dest = tmp / "data"
-    dest.mkdir()
-    keys_file = tmp / "keys.txt"
-    keys_file.write_text("".join(f"{key}\n" for key in modes), encoding="utf-8")
-    calls = tmp / "calls"
-    spans = tmp / "spans"
-    control = tmp / "control"
-    for path in (calls, spans, control):
-        path.mkdir()
-    for key, mode in modes.items():
-        target = control / key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(mode, encoding="utf-8")
-    bin_dir = tmp / "bin"
-    bin_dir.mkdir()
-    npm = bin_dir / "npm"
-    npm.write_text("#!/usr/bin/env bash\necho npm-was-called > \"$NPM_MARKER\"\nexit 1\n", encoding="utf-8")
-    npm.chmod(npm.stat().st_mode | stat.S_IEXEC)
-    env = os.environ.copy()
-    env.update({
-        "R2_BUCKET": "football-board",
-        "EXPECTED_BUCKET": "football-board",
-        "CLOUDFLARE_API_TOKEN": TOKEN,
-        "CALLS_DIR": str(calls),
-        "SPANS_DIR": str(spans),
-        "CONTROL": str(control),
-        "WRANGLER": str(wrangler),
-        "MIRROR_PARALLEL": "4",
-        "MIRROR_ATTEMPTS": "1",
-        "MIRROR_RETRY_SLEEP": "0",
-        "NPM_MARKER": str(tmp / "npm-marker"),
-        "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
-    })
-    if extra_env:
-        env.update(extra_env)
-    proc = subprocess.run(
-        ["bash", str(SCRIPT), str(keys_file), str(dest)],
-        capture_output=True, text=True, env=env, check=False,
-    )
-    return proc, dest, calls, spans, control
+    return _run(tmp, "".join(f"{key}\n" for key in modes), wrangler=wrangler, modes=modes, extra_env=extra_env)

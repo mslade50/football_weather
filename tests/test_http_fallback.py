@@ -1,7 +1,7 @@
-"""httpx -> curl_cffi transport fallback (``pipeline.odds.base.fetch_json_with_fallback``).
+"""httpx -> curl_cffi transport fallback (``bookfeeds_core.transport.fetch_json_with_fallback``).
 
 httpx is driven through ``httpx.MockTransport``; curl_cffi is stubbed in conftest, so the
-session factory ``base._curl_session`` is replaced with an in-memory fake. No network.
+session factory ``transport._curl_session`` is replaced with an in-memory fake. No network.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-import pipeline.odds.base as base
+from bookfeeds_core import transport as base
 from pipeline.odds import fanduel as fd
 from pipeline.odds import novig as nv
 

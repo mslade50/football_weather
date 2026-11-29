@@ -1,0 +1,7 @@
+{
+  "login": {"data": {"access_token": "fixture-access-token"}},
+  "tournaments": {"data": {"tournaments": [{"id": "t-1", "name": "Demo Tour"}]}},
+  "events": {"data": {"sport_events": [{"id": "e-1", "name": "Player A vs Player B"}]}},
+  "affiliate_markets": {"data": [{"eventId": "e-1", "markets": [{"id": "m-1"}]}]},
+  "mm_markets": {"data": {"e-1": [{"id": "m-1"}]}}
+}

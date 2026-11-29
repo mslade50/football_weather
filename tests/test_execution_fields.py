@@ -165,6 +165,7 @@ def test_collection_clock_is_per_kalshi_page_not_series_completion(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
+    from bookfeeds_core import kalshi as api
     from pipeline.odds import kalshi as collector
 
     stamps = iter([NOW, NOW + timedelta(minutes=1)])
@@ -172,7 +173,7 @@ def test_collection_clock_is_per_kalshi_page_not_series_completion(monkeypatch):
     monkeypatch.setattr(collector, "PAGE_LIMIT", 1)
     pages = [{"events": [{"event_ticker": "synthetic-first"}], "cursor": "next"},
              {"events": [{"event_ticker": "synthetic-second"}]}]
-    monkeypatch.setattr(collector, "get_with_retry", AsyncMock(side_effect=[
+    monkeypatch.setattr(api, "get_with_retry", AsyncMock(side_effect=[
         SimpleNamespace(json=lambda page=page: page) for page in pages]))
     scraper = collector.KalshiScraper()
     asyncio.run(scraper._fetch_all_events(None, "synthetic-series"))

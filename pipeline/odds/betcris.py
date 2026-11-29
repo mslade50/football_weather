@@ -12,19 +12,18 @@ import asyncio as asyncio  # retained transport-test patch point; sleep lives in
 import json
 import logging
 from datetime import datetime, timezone
-from functools import partial
 from typing import Any
 
 import httpx
 
+from bookfeeds_core.betcris import PUBLIC_URL, fetch_public_text, revalidate_public_text
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, book_enabled, browser_headers, get_with_retry, retryable_status
+from pipeline.odds.base import BaseScraper, Capture, book_enabled, browser_headers
 from pipeline.odds.parsers import betcris as parser
 from pipeline.odds.parsers.betcris import BetcrisGame
 
 logger = logging.getLogger(__name__)
 
-PUBLIC_URL = "https://sportsbook.betcris.com/assets/odds/v1/league/{league}.json"
 FETCH_TIMEOUT_S = 60.0
 FETCH_ATTEMPTS = 3
 FETCH_BACKOFF_S = 2.0
@@ -50,29 +49,24 @@ class BetcrisScraper(BaseScraper):
     async def _get_with_retry(self, client: httpx.AsyncClient, slug: str, path: str) -> str | None:
         """Retry transient transport failures for the public league JSON."""
         try:
-            resp = await get_with_retry(
-                client, path, label=self.BOOK_NAME, attempts=FETCH_ATTEMPTS, backoff=FETCH_BACKOFF_S,
-                send=partial(client.get, path),
-                retry_error=lambda exc: not isinstance(exc, httpx.HTTPStatusError)
-                or retryable_status(exc.response.status_code),
+            raw = await fetch_public_text(
+                client, path, attempts=FETCH_ATTEMPTS, backoff=FETCH_BACKOFF_S,
             )
         except Exception as exc:  # noqa: BLE001 - a failed league remains a book health error
             self.fetch_errors[slug] = f"{type(exc).__name__}: {exc}".rstrip(": ")
             logger.warning("[betcris] %s: %s", slug, self.fetch_errors[slug])
             return None
         self.fetch_errors.pop(slug, None)
-        return resp.text
+        return raw
 
     async def _revalidate_public(self, client: httpx.AsyncClient, slug: str, url: str) -> str | None:
         """One same-URL revalidation; never substitute catalog/download clocks."""
         try:
-            response = await client.get(url, headers={"Cache-Control": "no-cache"})
-            response.raise_for_status()
+            return await revalidate_public_text(client, url)
         except Exception as exc:  # noqa: BLE001
             self.fetch_errors[slug] = f"revalidation failed: {type(exc).__name__}: {exc}".rstrip(": ")
             logger.warning("[betcris] %s: %s", slug, self.fetch_errors[slug])
             return None
-        return response.text
 
     @staticmethod
     def _feed_age(raw: str) -> tuple[datetime, float, float | None] | None:

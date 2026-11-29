@@ -26,22 +26,26 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from functools import partial
 from typing import Any
 
 import httpx
 
+from bookfeeds_core.novig import (
+    CATALOG_ROOT,
+    EVENT_MARKETS_URL,
+    OPEN_MARKETS_URL,
+    TOKEN_URL,
+    NovigCatalogRejected,
+    NovigClient,
+)
+from bookfeeds_core.transport import RequestPacer
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, FatalScrapeError, book_enabled, get_with_retry, request_with_retry
+from pipeline.odds.base import BaseScraper, Capture, book_enabled
 from pipeline.odds.base import load_dotenv_once as _load_dotenv
 from pipeline.odds.parsers import novig as novig_parser
 
 logger = logging.getLogger(__name__)
 
-CATALOG_ROOT = "https://api.novig.com/v3/public/catalog"
-TOKEN_URL = "https://api.novig.com/nbx/v1/auth/emm-token"
-OPEN_MARKETS_URL = "https://api.novig.com/nbx/v2/emm/markets/open"
-EVENT_MARKETS_URL = "https://api.novig.com/nbx/v2/emm/events/getMarketsByEvent"
 PUBLIC_HEADERS = {
     "Accept": "application/json",
     "User-Agent": "football-weather/novig-catalog",
@@ -61,10 +65,6 @@ BOOK_429_ATTEMPTS = 8
 MAX_LADDER_PROBES = 9
 BALANCED_BOOK = 0.12
 MARKET_TYPES = ("MONEY", "SPREAD", "TOTAL")
-
-
-class NovigCatalogRejected(FatalScrapeError):
-    """The official catalog refused the request and no NBX credentials could take over."""
 
 
 def nbx_credentials() -> tuple[str, str] | None:
@@ -113,72 +113,20 @@ class NovigScraper(BaseScraper):
         self.last_transport: str | None = None
         self.fetch_errors: dict[str, str] = {}
         self.book_observed_at: dict[str, str] = {}
-        self._book_lock = asyncio.Lock()
-        self._next_book_at = 0.0
+        self._book_pacer = RequestPacer()
         self._book_deadline: float | None = None
 
-    async def _get_json(
-        self, client: httpx.AsyncClient, url: str, params: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        response = await get_with_retry(
-            client, url, label="novig", headers=PUBLIC_HEADERS, params=params, timeout=self.timeout,
-        )
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise RuntimeError(f"Novig {url} returned a non-object response")
-        return payload
-
-    async def _pages(
-        self, client: httpx.AsyncClient, url: str, params: dict[str, Any],
-    ) -> list[dict[str, Any]]:
-        pages: list[dict[str, Any]] = []
-        after: str | None = None
-        for _ in range(MAX_PAGES):
-            query = dict(params)
-            if after:
-                query["after"] = after
-            page = await self._get_json(client, url, query)
-            if not isinstance(page.get("items"), list):
-                raise RuntimeError(f"Novig catalog page is missing items: {url}")
-            pages.append(page)
-            nxt = page.get("next")
-            if not nxt:
-                return pages
-            after = str(nxt)
-        raise RuntimeError(
-            f"Novig catalog still had another page after {MAX_PAGES}; refusing truncated data"
-        )
-
     async def _pace_book(self) -> None:
-        """One book read at a time, with a gap, so the public throttle can refill."""
-        if self.min_interval <= 0:
-            return
-        async with self._book_lock:
-            loop = asyncio.get_running_loop()
-            now = loop.time()
-            delay = self._next_book_at - now
-            if delay > 0:
-                await asyncio.sleep(delay)
-                now = loop.time()
-            self._next_book_at = now + self.min_interval
+        if self.min_interval > 0:
+            await self._book_pacer.wait(self.min_interval)
 
     async def _book_json(self, client: httpx.AsyncClient, market_id: str) -> dict[str, Any]:
-        """One order book. 429 waits for ``Retry-After``; a missing book is empty."""
-        url = f"{CATALOG_ROOT}/markets/{market_id}/book"
-        response = await get_with_retry(
-            client, url, label="novig", attempts=BOOK_429_ATTEMPTS, raise_status=False,
-            send=partial(client.get, url, headers=PUBLIC_HEADERS, params={"depth": "1"}, timeout=self.timeout),
-            before_attempt=self._pace_book, retry_status=lambda status: status == 429,
-            retry_error=lambda exc: False, retry_after_cap=8.0,
+        api = NovigClient(client, timeout=self.timeout, public_headers=PUBLIC_HEADERS)
+        payload = await api.book(
+            market_id, before_attempt=self._pace_book, attempts=BOOK_429_ATTEMPTS, catalog_root=CATALOG_ROOT,
         )
-        if response.status_code in (404, 429):
-            if response.status_code == 429:
-                logger.warning("[novig] book %s still HTTP 429; leaving it empty", market_id)
+        if payload is None:
             return {"marketId": market_id, "orders": {}}
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise RuntimeError(f"Novig {url} returned a non-object response")
         self.book_observed_at[market_id] = datetime.now(timezone.utc).isoformat()
         return payload
 
@@ -276,12 +224,14 @@ class NovigScraper(BaseScraper):
 
     async def _fetch_public(self, client: httpx.AsyncClient, sport: str) -> dict[str, Any]:
         league = novig_parser.LEAGUE_BY_SPORT[sport]
-        event_pages = await self._pages(
-            client, f"{CATALOG_ROOT}/events", {"league": league, "limit": PAGE_LIMIT},
+        api = NovigClient(client, timeout=self.timeout, public_headers=PUBLIC_HEADERS)
+        event_pages = await api.catalog_pages(
+            f"{CATALOG_ROOT}/events", {"league": league, "limit": PAGE_LIMIT}, max_pages=MAX_PAGES,
         )
-        market_pages = await self._pages(
-            client, f"{CATALOG_ROOT}/markets",
+        market_pages = await api.catalog_pages(
+            f"{CATALOG_ROOT}/markets",
             {"league": league, "marketType": ",".join(MARKET_TYPES), "limit": PAGE_LIMIT},
+            max_pages=MAX_PAGES,
         )
         game_ids = novig_parser.public_game_event_ids(event_pages)
         markets: list[dict[str, Any]] = []
@@ -308,56 +258,15 @@ class NovigScraper(BaseScraper):
         return {"source": "public", "events": event_pages, "markets": market_pages, "books": books,
                 "book_observed_at": dict(self.book_observed_at)}
 
-    async def _access_token(self, client: httpx.AsyncClient) -> str:
-        creds = nbx_credentials()
-        if creds is None:
-            raise NovigCatalogRejected(
-                "Novig NBX credentials are not set. Set NOVIG_CLIENT_ID and NOVIG_CLIENT_SECRET."
-            )
-        client_id, secret = creds
-        response = await request_with_retry(
-            client, "POST", TOKEN_URL, label="novig", raise_status=False, timeout=self.timeout,
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
-            json={"grant_type": "client_credentials", "client_id": client_id, "client_secret": secret},
-        )
-        if response.status_code != 200:
-            raise NovigCatalogRejected(
-                f"Novig rejected NOVIG_CLIENT_ID/NOVIG_CLIENT_SECRET (HTTP {response.status_code})."
-            )
-        body = response.json()
-        token = ""
-        if isinstance(body, dict):
-            data = body.get("data") if isinstance(body.get("data"), dict) else {}
-            token = str(body.get("access_token") or body.get("token") or data.get("access_token") or "").strip()
-        if not token:
-            raise NovigCatalogRejected("Novig token response did not contain an access token.")
-        return token
-
-    async def _nbx_json(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], params: dict) -> Any:
-        response = await request_with_retry(
-            client, "GET", url, label="novig", headers=headers, params=params,
-            raise_status=False, timeout=self.timeout,
-        )
-        if response.status_code in (401, 403):
-            raise NovigCatalogRejected(f"Novig NBX returned HTTP {response.status_code} for {url}.")
-        if response.status_code == 404:
-            return []
-        response.raise_for_status()
-        payload = response.json()
-        if isinstance(payload, dict):
-            payload = payload.get("data") or payload.get("markets") or payload.get("items") or []
-        if not isinstance(payload, list):
-            raise RuntimeError(f"Novig NBX {url} returned a non-list response")
-        return payload
-
     async def _fetch_nbx(self, client: httpx.AsyncClient, sport: str) -> dict[str, Any]:
-        token = await self._access_token(client)
+        api = NovigClient(client, timeout=self.timeout)
+        token = await api.access_token(nbx_credentials(), token_url=TOKEN_URL)
         headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
         league = novig_parser.LEAGUE_BY_SPORT[sport]
         open_markets: dict[str, list] = {}
         for market_type in MARKET_TYPES:
-            open_markets[market_type] = await self._nbx_json(
-                client, OPEN_MARKETS_URL, headers, {"league": league, "marketType": market_type},
+            open_markets[market_type] = await api.nbx_rows(
+                OPEN_MARKETS_URL, headers, {"league": league, "marketType": market_type},
             )
         event_ids: list[str] = []
         seen: set[str] = set()
@@ -376,8 +285,8 @@ class NovigScraper(BaseScraper):
 
         async def one(event_id: str) -> None:
             async with sem:
-                event_books[event_id] = await self._nbx_json(
-                    client, f"{EVENT_MARKETS_URL}/{event_id}", headers, {"currency": "CASH"},
+                event_books[event_id] = await api.nbx_rows(
+                    f"{EVENT_MARKETS_URL}/{event_id}", headers, {"currency": "CASH"},
                 )
                 event_observed_at[event_id] = datetime.now(timezone.utc).isoformat()
 

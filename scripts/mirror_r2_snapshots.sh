@@ -17,7 +17,10 @@ set -euo pipefail
 
 scrub_file() {
   local file="$1"
-  python3 - "$file" <<'PY'
+  local python_command=python3
+  # Git Bash uses native Windows Python, where python3 may be a Store alias.
+  case "$OSTYPE" in msys*|cygwin*) python_command=python ;; esac
+  "$python_command" - "$file" <<'PY'
 import os, re, sys
 path = sys.argv[1]
 token = os.environ.get("CLOUDFLARE_API_TOKEN") or ""
@@ -98,7 +101,7 @@ fi
 
 filtered="$(mktemp)"
 trap 'rm -f "$filtered"' EXIT
-grep -ve '^[[:space:]]*$' "$keys_file" >"$filtered" || true
+awk '{ sub(/\r$/, ""); if ($0 !~ /^[[:space:]]*$/) print }' "$keys_file" >"$filtered"
 listed="$(wc -l <"$filtered" | tr -d '[:space:]')"
 if [[ "$listed" -lt 1 ]]; then
   echo "::error::snapshot key list is empty"

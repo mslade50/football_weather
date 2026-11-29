@@ -9,13 +9,13 @@ from typing import Any
 
 import httpx
 
+from bookfeeds_core.polymarket_us import BASE_URL, event_document, event_pages
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, book_enabled, get_with_retry
+from pipeline.odds.base import BaseScraper, Capture, book_enabled
 from pipeline.odds.parsers import polymarket_us as parser
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://gateway.polymarket.us"
 PAGE_SIZE = 20
 MAX_PAGES = 50
 # The league list embeds the winner only. Spreads and totals still arrive on
@@ -58,10 +58,9 @@ class PolymarketUSScraper(BaseScraper):
         async def load(event: dict) -> None:
             nonlocal failures
             slug = event["slug"]
-            url = f"{BASE_URL}/v1/events/slug/{slug}"
             try:
                 async with sem:
-                    response = await get_with_retry(client, url, label="polymarket_us")
+                    response = await event_document(client, slug, base_url=BASE_URL)
             except Exception as exc:  # noqa: BLE001 - one game must not drop the slate
                 failures += 1
                 logger.warning("[polymarket_us] %s event %s document failed: %s", sport, slug, type(exc).__name__)
@@ -105,31 +104,20 @@ class PolymarketUSScraper(BaseScraper):
         self.observed_at = {}
         events = {}
         url = f"{BASE_URL}/v2/leagues/{sport}/events"
+
+        def capture_page(page: int, response: httpx.Response) -> None:
+            if capture:
+                capture(f"polymarket_us_{sport}_{page}", response.text, str(response.url))
+
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            for page in range(MAX_PAGES):
-                response = await get_with_retry(
-                    client, url, label="polymarket_us", params={"limit": PAGE_SIZE, "offset": page * PAGE_SIZE})
-                if capture:
-                    capture(f"polymarket_us_{sport}_{page}", response.text, str(response.url))
-                payload = response.json()
+            async for batch in event_pages(
+                client, url, page_size=PAGE_SIZE, max_pages=MAX_PAGES, capture=capture_page,
+            ):
                 received_at = datetime.now(timezone.utc).isoformat()
-                batch = payload.get("events")
-                if not isinstance(batch, list):
-                    raise ValueError("Polymarket US response missing events")
-                ids = {e.get("id") for e in batch}
-                if batch and (None in ids or "" in ids):
-                    raise ValueError("Polymarket US pagination omitted event IDs")
-                new_ids = ids - events.keys()
                 # Live ordering can move games across page boundaries. Keep the
                 # latest copy without rejecting the rest of a valid slate.
                 events.update((e["id"], e) for e in batch)
                 self.observed_at.update((str(e["id"]), received_at) for e in batch)
-                if len(batch) < PAGE_SIZE:
-                    break
-                if not new_ids:
-                    raise ValueError("Polymarket US pagination repeated without progress")
-            else:
-                raise ValueError("Polymarket US pagination exceeded safety limit")
             await self._attach_line_markets(client, sport, list(events.values()), capture)
         lines = parser.parse({"events": list(events.values()), "observed_at": self.observed_at}, sport,
                              scraped_at=datetime.now(timezone.utc), run_id=run_id)

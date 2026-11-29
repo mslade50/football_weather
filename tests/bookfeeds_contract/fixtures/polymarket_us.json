@@ -1,0 +1,22 @@
+{
+  "first": {"events": [{"id": "e-1", "slug": "demo-tour-2026", "markets": []}]},
+  "last": {"events": []},
+  "detail": {
+    "event": {
+      "id": "e-1",
+      "slug": "demo-tour-2026",
+      "markets": [
+        {
+          "id": "m-1",
+          "slug": "demo-tour-2026-player-a",
+          "bestBidQuote": {"value": "0.410", "currency": "USD"},
+          "bestAskQuote": {"value": "0.430", "currency": "USD"},
+          "marketSides": [{"tokenId": "t-1", "long": true}, {"tokenId": "t-2", "long": false}],
+          "feeCoefficient": 0.0695,
+          "updatedAt": "2026-10-02T20:31:00Z",
+          "description": "If the event is postponed, settlement awaits the result."
+        }
+      ]
+    }
+  }
+}

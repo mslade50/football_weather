@@ -4,7 +4,9 @@ import asyncio
 import httpx
 import pytest
 
-from pipeline.odds import base, betcris, novig
+from bookfeeds_core import transport as base
+from pipeline.odds import betcris, novig
+from pipeline.odds.base import BaseScraper
 
 
 @pytest.mark.parametrize("retry_after,delay", [("30", 8.0), ("-2", 0.0), ("invalid", 1.0), ("0", 0.0), (None, 1.0)])
@@ -82,7 +84,7 @@ def test_betcris_backoff_and_non_http_exception_retries(monkeypatch):
 
 
 def test_fatal_marker_stops_shared_scrape_retry():
-    class Scraper(base.BaseScraper):
+    class Scraper(BaseScraper):
         calls = 0
 
         async def scrape(self, sport, market=None, **kwargs):

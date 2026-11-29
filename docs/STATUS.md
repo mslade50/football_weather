@@ -1,5 +1,13 @@
 # STATUS — football_weather rebuild
 
+2026-11-29 Phase 2: extracted portable provider clients, request pacing,
+exchange fee math and native evidence into `bookfeeds_core/`. The
+[bookfeeds contract](BOOKFEEDS_CONTRACT.md) covers golf adoption, offline
+fixtures and the gating-probe audit. Windows mirror tests now resolve Git Bash
+from PowerShell, compare paths consistently and verify log redaction with
+native Python. Fixtures cover both LF and CRLF key lists. Local verification
+passed 2,761 Python tests, including 39 portable bookfeeds cases, and Ruff.
+
 2026-11-13 implementation: GameCard.process now publishes decision-v1: discovery
 states/reasons, eligibility, final pill labels, flags and applied thresholds.
 UI signal consumers render the record; old cards show refresh pending. Alerts

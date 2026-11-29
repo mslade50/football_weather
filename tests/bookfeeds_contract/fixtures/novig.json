@@ -1,0 +1,32 @@
+{
+  "first": {
+    "next": "cursor-2",
+    "items": [{"eventId": "e-1", "league": "PGA", "status": "OPEN_PREGAME"}]
+  },
+  "last": {"next": null, "items": [{"eventId": "e-2", "league": "PGA", "status": "OPEN_PREGAME"}]},
+  "markets": {
+    "next": null,
+    "items": [
+      {
+        "marketId": "m-1",
+        "eventId": "e-1",
+        "outcomes": [{"outcomeId": "o-a"}, {"outcomeId": "o-b"}],
+        "fee": {"coefficient": "0.04", "charged": "WHEN_LIVE"},
+        "voids": "FMV",
+        "rulesUrl": "https://example.test/novig/rules"
+      }
+    ]
+  },
+  "book": {
+    "marketId": "m-1",
+    "seq": 18,
+    "orders": {
+      "o-a": [{"price": "0.424", "qty": 100}],
+      "o-b": [{"price": "0.525", "qty": 200}, {"price": "0.525", "qty": 125}, {"price": "0.505", "qty": 900}]
+    }
+  },
+  "token": {"data": {"access_token": "fixture-nbx-token"}},
+  "nbx": {"data": [{"marketId": "m-1", "eventId": "e-1"}]},
+  "rejected": {"error": "fixture credentials rejected"},
+  "throttled": {"error": "fixture rate limit"}
+}

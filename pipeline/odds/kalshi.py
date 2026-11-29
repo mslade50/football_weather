@@ -19,13 +19,12 @@ from typing import Any
 
 import httpx
 
+from bookfeeds_core.kalshi import API_BASE, event_pages, series_metadata
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, book_enabled, browser_headers, get_with_retry
+from pipeline.odds.base import BaseScraper, Capture, book_enabled, browser_headers
 from pipeline.odds.parsers import kalshi as kalshi_parser
 
 logger = logging.getLogger(__name__)
-
-API_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 
 HEADERS = {
     "Accept": "application/json",
@@ -47,30 +46,13 @@ class KalshiScraper(BaseScraper):
     async def _fetch_all_events(self, client: httpx.AsyncClient, series_ticker: str) -> list[dict]:
         """Fetch all open events (with nested markets) for a series, handling pagination."""
         all_events: list[dict] = []
-        cursor = None
-        for _ in range(MAX_PAGES):
-            params: dict[str, Any] = {
-                "limit": PAGE_LIMIT,
-                "status": "open",
-                "series_ticker": series_ticker,
-                "with_nested_markets": "true",
-            }
-            if cursor:
-                params["cursor"] = cursor
-            resp = await get_with_retry(client, f"{API_BASE}/events", label="kalshi", params=params, backoff=1.5)
-            data = resp.json()
-            events = data.get("events", [])
+        async for events in event_pages(
+            client, series_ticker, base_url=API_BASE, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES,
+        ):
             received = datetime.now(timezone.utc).isoformat()
             self.event_observed_at.update((event["event_ticker"], received)
                                           for event in events if event.get("event_ticker"))
             all_events.extend(events)
-
-            prev = cursor
-            cursor = data.get("cursor")
-            if not cursor or len(events) < PAGE_LIMIT or cursor == prev:
-                break
-        else:
-            logger.warning(f"Kalshi event pagination hit {MAX_PAGES}-page cap (series={series_ticker})")
         return all_events
 
     async def fetch_raw(self, sport: str, market: str | None = None) -> dict[str, Any]:
@@ -81,8 +63,7 @@ class KalshiScraper(BaseScraper):
         async with httpx.AsyncClient(headers=HEADERS, timeout=self.timeout) as client:
             for m, tk in wanted.items():
                 try:
-                    response = await get_with_retry(client, f"{API_BASE}/series/{tk}", label="kalshi")
-                    fee_metadata = response.json()
+                    fee_metadata = await series_metadata(client, tk, base_url=API_BASE)
                 except (httpx.HTTPError, ValueError) as exc:
                     logger.warning("[kalshi] %s %s current fee metadata unavailable: %s", sport, m, type(exc).__name__)
                     fee_metadata = {"error": type(exc).__name__}
