@@ -35,14 +35,20 @@ function exchangeFetch(overrides = {}, calls = []) {
   };
 }
 
-test('Preview converts opposing bids to under asks and reads current venue fee coefficients', async () => {
+test('Preview converts opposing bids and estimates costs for explicit fee profiles', async () => {
   const calls = [], fetcher = exchangeFetch({}, calls);
   const k = await kalshiDepth(game.execution_markets[0], game, fetcher);
   const p = await polymarketDepth(game.execution_markets[1], game, fetcher);
   assert.equal(k.levels[0].price, .49);
   assert.equal(k.levels[0].quantity, 100); // fractional liquidity is conservatively rounded down
   assert.equal(p.levels[0].price, .5);
-  assert.equal(p.coefficient, .0695);
+  assert.equal(p.coefficient, .11);
+  assert.equal(p.fee_status, 'estimated_manual_tier_unknown');
+  const api = await polymarketDepth(game.execution_markets[1], game, fetcher, { channel: 'api' });
+  const retail = await polymarketDepth(game.execution_markets[1], game, fetcher, { retailTier: 1 });
+  assert.equal(sliceCost(.5, 100, api.coefficient, 1, api.fee_model).fee, 1740000n);
+  assert.equal(sliceCost(.5, 100, retail.coefficient, 1, retail.fee_model).fee, 2750000n);
+  assert.equal(retail.fee_status, 'estimated_retail_tier_1');
   assert.equal(k.coefficient, .07);
   assert.ok(calls.every(c => c.options.method === 'GET' && !c.options.headers.Authorization));
 });
@@ -199,7 +205,7 @@ test('Principal preview cannot pool $300 offers with incompatible venue terms in
 
 test('Principal allocation uses one-cent native payouts and whole-contract cash overshoot', () => {
   const native = allocatePrincipal([{ book: 'novig', coefficient: 0, contract_value: .01,
-    fee_model: 'novig_5dp_half_up', levels: [{ price: .5, quantity: 100000 }] }], 500, .99);
+    fee_model: 'novig_5dp_ceiling', levels: [{ price: .5, quantity: 100000 }] }], 500, .99);
   assert.equal(native.principal, 500);
   assert.equal(native.allocations[0].quantity, 100000);
   const whole = allocatePrincipal([{ book: 'kalshi', coefficient: .07, fee_model: 'kalshi_direct',

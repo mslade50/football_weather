@@ -41,8 +41,8 @@ export function sliceCost(price, quantity, coefficient, contractValue = 1, feeMo
   } else if (feeModel === 'polymarket_us_cent_half_even') {
     fee = nearestQuantum(numerator, denominator, CENT, true);
     total = principal + fee;
-  } else if (feeModel === 'novig_5dp_half_up') {
-    fee = nearestQuantum(numerator, denominator, 10n);
+  } else if (feeModel === 'novig_5dp_ceiling') {
+    fee = ceilDiv(numerator, denominator * 10n) * 10n;
     total = principal + fee;
   } else if (feeModel === 'conservative_cent') {
     fee = ceilDiv(numerator, denominator);
@@ -69,8 +69,7 @@ export function allocateDepth(venues, budget, maxPrice) {
       const p = fixed(level.price), r = fixed(level.coefficient), value = fixed(level.contract_value);
       const above = value * (p * SCALE * SCALE + r * p * (SCALE - p) - limit * SCALE * SCALE);
       if (above > 0n) {
-        const discount = level.fee_model === 'polymarket_us_cent_half_even' ? CENT / 2n
-          : level.fee_model === 'novig_5dp_half_up' ? 5n : 0n;
+        const discount = level.fee_model === 'polymarket_us_cent_half_even' ? CENT / 2n : 0n;
         // Upward-only models cannot pass. Nearest rounding can discount at
         // most half a fee quantum; retain every quantity within that bound.
         if (!discount) continue;
@@ -186,7 +185,7 @@ async function getDepthJson(url, fetchImpl) {
   return getJson(url, fetchImpl, true);
 }
 
-function depth(rows, priceOf, quantityOf, maxQuantity = 1000000) {
+function depth(rows, priceOf, quantityOf, maxQuantity = 1000000, separateFills = false) {
   if (!Array.isArray(rows)) throw new Error("Order-book depth missing");
   const levels = new Map();
   for (const row of rows) {
@@ -194,10 +193,15 @@ function depth(rows, priceOf, quantityOf, maxQuantity = 1000000) {
     if (!Number.isFinite(price) || !Number.isFinite(quantity) || price <= 0 || price >= 1 || quantity < 0)
       throw new Error("Invalid order-book level");
     if (!quantity) continue;
-    const key = Math.round(price * 1000000);
-    levels.set(key, (levels.get(key) || 0) + quantity);
+    const p = Math.round(price * 1000000);
+    const sizes = levels.get(p) || [];
+    if (separateFills) sizes.push(quantity);
+    else sizes[0] = (sizes[0] || 0) + quantity;
+    levels.set(p, sizes);
   }
-  return [...levels].map(([p, q]) => ({ price: p / 1000000, quantity: Math.min(maxQuantity, Math.floor(q)) }))
+  return [...levels].flatMap(([p, sizes]) => sizes.map(q => ({
+    price: p / 1000000, quantity: Math.min(maxQuantity, Math.floor(q)),
+  })))
     .filter(l => l.quantity > 0).sort((a, b) => a.price - b.price);
 }
 
@@ -228,7 +232,19 @@ export async function kalshiDepth(ref, game, fetchImpl = fetch) {
     rules_url: "https://assets.kalshi.com/contract_terms/FOOTBALLTOTALS.pdf" };
 }
 
-export async function polymarketDepth(ref, game, fetchImpl = fetch) {
+function polymarketFeeProfile(catalog, now, channel, retailTier) {
+  if (!Number.isFinite(catalog) || catalog < 0 || catalog > 1) throw new Error("Current taker fees unavailable");
+  if (channel === "api") return { coefficient: catalog, fee_status: "published_api_schedule" };
+  if (channel !== "manual") throw new Error("Unknown trading channel");
+  if (now < Date.parse("2026-11-26T02:45:00Z"))
+    return { coefficient: catalog, fee_status: "estimated_legacy_manual" };
+  const rate = new Map([[1, .11], [2, .10], [3, .09], [4, .0695]]).get(retailTier);
+  return rate === undefined
+    ? { coefficient: Math.max(.11, catalog), fee_status: "estimated_manual_tier_unknown" }
+    : { coefficient: rate, fee_status: `estimated_retail_tier_${retailTier}` };
+}
+
+export async function polymarketDepth(ref, game, fetchImpl = fetch, { channel = "manual", retailTier = null } = {}) {
   if (!new RegExp(`^tsc-${game.sport}-[a-z0-9-]+-total-[0-9]+pt5$`).test(ref.source_id))
     throw new Error("Unverified market identity");
   const id = encodeURIComponent(ref.source_id);
@@ -236,7 +252,6 @@ export async function polymarketDepth(ref, game, fetchImpl = fetch) {
     getJson(`${POLY}/market/slug/${id}`, fetchImpl), getDepthJson(`${POLY}/markets/${id}/book`, fetchImpl),
   ]);
   const m = meta.market, b = receipt.payload.marketData;
-  const coefficient = numeric(m?.feeCoefficient);
   const under = m?.marketSides?.find(s => s.description?.toLowerCase() === "under");
   if (!m || m.slug !== ref.source_id || !m.active || m.closed || m.hidden || m.archived
       || m.ep3Status !== "OPEN" || m.sportsMarketType !== "football_team_full_game_total"
@@ -245,11 +260,10 @@ export async function polymarketDepth(ref, game, fetchImpl = fetch) {
       || !/overtime is included/i.test(m.description || "")
       || b?.marketSlug !== ref.source_id || b.state !== "MARKET_STATE_OPEN")
     throw new Error("Market is closed or its total/settlement could not be verified");
-  if (!Number.isFinite(coefficient) || coefficient < 0 || coefficient > 1)
-    throw new Error("Current taker fees unavailable");
+  const fee = polymarketFeeProfile(numeric(m.feeCoefficient), Date.parse(receipt.fetched_at), channel, retailTier);
   if (!(numeric(m.minimumTradeQty) > 0 && numeric(m.minimumTradeQty) <= 1))
     throw new Error("Unsupported minimum trade size");
-  return { book: "polymarket_us", source_id: ref.source_id, coefficient, fee_model: 'polymarket_us_cent_half_even',
+  return { book: "polymarket_us", source_id: ref.source_id, ...fee, fee_channel: channel, fee_model: 'polymarket_us_cent_half_even',
     depth_fetched_at: receipt.fetched_at,
     levels: depth(b.bids, r => r.px?.currency === "USD" ? 1 - numeric(r.px.value) : NaN, r => numeric(r.qty)),
     rules: m.description, rules_url: "https://docs.polymarket.us/markets/market-rules" };
@@ -286,11 +300,15 @@ export async function novigDepth(ref, game, fetchImpl = fetch) {
   const rate = numeric(market.fee?.coefficient), charged = market.fee?.charged;
   if (!Number.isFinite(rate) || rate < 0 || rate > 1 || !['WHEN_LIVE', 'ALWAYS'].includes(charged))
     throw new Error('Current taker fees unavailable');
+  const coefficient = charged === 'WHEN_LIVE' ? 0 : rate;
   return { book: 'novig', source_id: ref.source_id, contract_value: .01,
     depth_fetched_at: receipt.fetched_at,
-    coefficient: charged === 'WHEN_LIVE' ? 0 : rate, fee_model: 'novig_5dp_half_up', submission: 'manual',
-    levels: depth(book.orders[ref.outcome_ids.over] ?? [], r => 1 - numeric(r.price),
-      r => Number.isSafeInteger(r.qty) && r.qty > 0 ? r.qty : NaN, 100000000),
+    coefficient, fee_model: 'novig_5dp_ceiling', submission: 'manual',
+    levels: depth(book.orders[ref.outcome_ids.over] ?? [], r => {
+      const price = numeric(r.price), tick = Math.round(price * 1000);
+      return Math.abs(price * 1000 - tick) < 1e-7 && (tick <= 50 || tick >= 950 || tick % 5 === 0)
+        ? (1000 - tick) / 1000 : NaN;
+    }, r => Number.isSafeInteger(r.qty) && r.qty >= 0 ? r.qty : NaN, 100000000, coefficient > 0),
     rules: `Full-game total. Each contract pays $0.01 if it wins. Void settlement: ${market.voids === 'FMV'
       ? 'fair market value, not a guaranteed refund' : 'refund at fill cost'}. Pregame taker fee schedule: ${charged}.`,
     rules_url: 'https://docs.novig.com/api/concepts/event-lifecycle' };
@@ -332,6 +350,7 @@ export async function previewGame(game, { line, budget, stake = null, maxPrice }
   const selected = choices[0];
   const allocation = selected?.allocation ?? (stake === null ? allocateDepth([], budget, maxPrice) : allocatePrincipal([], stake, maxPrice));
   allocation.allocations = allocation.allocations.map(a => ({ ...a, side: 'under', line,
+    fee_status: selected.venue.fee_status ?? "current_fee_verified",
     rules_key: selected.venue.rules_key, settlement_verified: true,
     rules: selected.venue.rules, rules_url: selected.venue.rules_url }));
   return { ok: true, mode: "preview_only", can_execute: false, balances_checked: false,

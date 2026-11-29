@@ -37,10 +37,11 @@ test('Cash capacity aggregates all acceptable levels without treating $500 as a 
   assert.equal(r.quotes.find(q => q.book === 'polymarket_us').liquidity_shares, 6);
   assert.equal(r.quotes.find(q => q.book === 'polymarket_us').liquidity_dollars, 2.4);
   assert.deepEqual(r.allocations.map(a => [a.book, a.quantity, a.spend]),
-    [['polymarket_us', 6, 2.4], ['polymarket_us', 2000, 860]]);
+    [['polymarket_us', 6, 2.56], ['polymarket_us', 2000, 913.92]]);
+  assert.equal(r.quotes.find(q => q.book === 'polymarket_us').fee_status, 'estimated_manual_tier_unknown');
   assert.equal(r.cash_stake_capacity, 862.4);
   assert.equal(r.cash_liquidity_verified, true);
-  assert.equal(r.debit_capacity, 862.4);
+  assert.equal(r.debit_capacity, 916.48);
   assert.equal(r.payout_capacity, 2006);
   assert.equal(r.compatible_groups.find(g => g.rules_key.startsWith('kalshi:')).cash_stake_capacity, 41);
   assert.equal(r.unspent, 0);

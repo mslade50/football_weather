@@ -244,7 +244,7 @@ class GameLine(_AsDict):
     source_id: Optional[str] = None
     scraped_at: Optional[datetime] = None
     run_id: Optional[str] = None
-    # Typed total outcomes retained for public depth; display names are not identities.
+    # Typed native outcomes retained for mapping and public depth.
     outcome_ids: dict[str, str] = field(default_factory=dict)
     # Retain upstream observation time and provider expiry across publications.
     source_updated_at: Optional[datetime] = None
@@ -260,6 +260,8 @@ class GameLine(_AsDict):
     opening_source: Optional[str] = None
     # Read-only native catalog evidence; carried unchanged through canonicalization.
     execution_evidence: dict[str, Any] = field(default_factory=dict)
+    # Exact break-even price when the displayed American quote is rounded or gross.
+    cost_prob: Optional[float] = None
 
     def __post_init__(self) -> None:
         _check_in(self.sport, SPORTS, "sport")
@@ -283,6 +285,8 @@ class GameLine(_AsDict):
             raise ValueError(f"{self.market} requires a line")
         if self.prob_raw is not None and not (0.0 < self.prob_raw < 1.0):
             raise ValueError(f"prob_raw must be in (0,1), got {self.prob_raw}")
+        if self.cost_prob is not None and not (0.0 < self.cost_prob < 1.0):
+            raise ValueError(f"cost_prob must be in (0,1), got {self.cost_prob}")
 
     @property
     def key(self) -> str:

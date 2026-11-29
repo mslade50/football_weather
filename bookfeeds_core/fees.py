@@ -1,7 +1,8 @@
 """Exchange fee estimates in USD. The caller supplies the fee schedule and venue policy."""
 
 import math
-from decimal import ROUND_CEILING, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+from datetime import datetime, timezone
+from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 KALSHI_TAKER_RATE = 0.07
@@ -10,6 +11,8 @@ KALSHI_DEBIT_QUANTUM = Decimal(".0001")
 NOVIG_CONTRACT_VALUE = Decimal(".01")
 NOVIG_FEE_QUANTUM = Decimal(".00001")
 POLYMARKET_US_FEE_QUANTUM = Decimal(".01")
+POLYMARKET_US_RETAIL_TIERS = (0.11, 0.10, 0.09, 0.0695)
+POLYMARKET_US_TIERED_SINCE = datetime(2026, 11, 26, 2, 45, tzinfo=timezone.utc)
 
 
 def kalshi_trade_fee(price: Decimal, count: Decimal, rate: Decimal) -> Decimal:
@@ -49,6 +52,24 @@ def polymarket_taker_cost(price: float, coefficient: float) -> float | None:
     return cost if 0 < cost < 1 else None
 
 
+def polymarket_fee_profile(
+    catalog_coefficient: float | None, observed_at: datetime, *, channel: str = "manual",
+    retail_tier: int | None = None,
+) -> tuple[float | None, str]:
+    """Gross straight-trade estimate under an explicit channel and tier assumption."""
+    if catalog_coefficient is None or not 0 <= catalog_coefficient <= 1:
+        return None, "unavailable"
+    if channel == "api":
+        return catalog_coefficient, "published_api_schedule"
+    if channel != "manual":
+        return None, "unavailable"
+    if observed_at < POLYMARKET_US_TIERED_SINCE:
+        return catalog_coefficient, "estimated_legacy_manual"
+    if type(retail_tier) is int and 1 <= retail_tier <= len(POLYMARKET_US_RETAIL_TIERS):
+        return POLYMARKET_US_RETAIL_TIERS[retail_tier - 1], f"estimated_retail_tier_{retail_tier}"
+    return max(POLYMARKET_US_RETAIL_TIERS[0], catalog_coefficient), "estimated_manual_tier_unknown"
+
+
 def polymarket_fill_fee(price: Decimal, count: int, rate: Decimal) -> Decimal:
     """Aggregate fee for validated inputs at one price on a one-dollar contract."""
     return (rate * price * (1 - price) * count).quantize(POLYMARKET_US_FEE_QUANTUM, rounding=ROUND_HALF_EVEN)
@@ -58,5 +79,5 @@ def novig_fill_fee(price: Decimal, count: int, rate: Decimal) -> Decimal:
     """Aggregate fee for validated inputs at one price on a one-cent contract."""
     return (rate * price * (1 - price) * count * NOVIG_CONTRACT_VALUE).quantize(
         NOVIG_FEE_QUANTUM,
-        rounding=ROUND_HALF_UP,
+        rounding=ROUND_CEILING,
     )

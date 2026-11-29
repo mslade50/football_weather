@@ -407,8 +407,8 @@ def test_kalshi_rejects_invalid_execution_inputs(price, rate, count):
         fees.kalshi_effective_price(price, rate, count)
 
 
-@pytest.mark.parametrize(("rate", "expected"), [(".0019999", ".00000"), (".002", ".00001"), (".006", ".00002")])
-def test_novig_rounds_half_up_in_usd_for_one_cent_contracts(rate, expected):
+@pytest.mark.parametrize(("rate", "expected"), [(".0019999", ".00001"), (".002", ".00001"), (".006", ".00002")])
+def test_novig_rounds_up_in_usd_for_one_cent_contracts(rate, expected):
     assert fees.novig_fill_fee(Decimal(".5"), 1, Decimal(rate)) == Decimal(expected)
 
 

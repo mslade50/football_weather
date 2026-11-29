@@ -39,12 +39,14 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from bookfeeds_core.novig import funded_bid_levels
 from pipeline.contracts import GameLine, game_line
 from pipeline.model.fair import prob_to_american as _prob_to_american
 from pipeline.odds.execution_evidence import novig_evidence
 from pipeline.odds.ids import provisional_game_id as build_game_id
 from pipeline.odds.main_select import select_main_lines
 from pipeline.odds.parsers.common import parse_utc, positive_zero, valid_lines
+from pipeline.odds.teams import get_resolver
 
 BOOK = "novig"
 
@@ -53,7 +55,7 @@ MARKET_BY_TYPE: dict[str, str] = {"MONEY": "ml", "SPREAD": "spread", "TOTAL": "t
 SIDE_BY_TYPE: dict[str, str] = {"Home": "home", "Away": "away", "Over": "over", "Under": "under"}
 OPEN_EVENT_STATUSES = {"OPEN_PREGAME", "OPEN_INGAME"}
 _SIDE_TYPE = {side: label for label, side in SIDE_BY_TYPE.items()}
-_SPREAD_OUTCOME = re.compile(r"^(?P<team>.+?)\s+(?P<signed>[+-]\d+(?:\.\d+)?)$")
+_SPREAD_OUTCOME = re.compile(r"^(?P<team>.+?)\s+(?P<signed>[+-]\d+(?:\.\d+)?|0(?:\.0+)?)$")
 _TOTAL_OUTCOME = re.compile(r"^(Over|Under)\b", re.IGNORECASE)
 
 
@@ -141,11 +143,11 @@ def parse_event(
                     odds=prob_to_american(prob),
                     line=line,
                     prob_raw=prob,
+                    cost_prob=prob,
                     is_main=is_main,
                     source_id=f"{event.get('id')}:{m.get('id')}",
                     outcome_ids={resolved: x["id"] for x in m.get("outcomes") or []
-                                 if (resolved := _outcome_side(x, market, game)) in {"over", "under"}
-                                 and x.get("id")},
+                                 if (resolved := _outcome_side(x, market, game)) and x.get("id")},
                     scraped_at=scraped_at,
                     run_id=run_id,
                     execution_evidence=(o.get("execution_evidence") or novig_evidence(
@@ -166,35 +168,17 @@ def _num(value: Any) -> float | None:
     return round(number, 2)
 
 
-def _prob(value: Any) -> float | None:
-    number = _num(value)
-    if number is None or not (0.0 < number < 1.0):
-        return None
-    return float(value) if isinstance(value, (int, float)) else number
-
-
-def _first_price(levels: Any) -> float | None:
-    if not isinstance(levels, list) or not levels or not isinstance(levels[0], dict):
-        return None
-    return _prob(levels[0].get("price"))
-
-
-def _best_bids(book: dict[str, Any]) -> dict[str, float]:
+def _best_bids(book: dict[str, Any]) -> dict[str, int]:
     """Best bid probability per outcome. Public books use ``orders``; NBX uses ladders."""
     orders = book.get("orders")
-    bids: dict[str, float] = {}
-    if isinstance(orders, dict):
-        for outcome_id, levels in orders.items():
-            price = _first_price(levels)
-            if price is not None:
-                bids[str(outcome_id)] = price
-        return bids
-    for ladder in book.get("outcomeLadders") or []:
-        if not isinstance(ladder, dict) or not ladder.get("outcomeId"):
-            continue
-        price = _first_price(ladder.get("bids"))
-        if price is not None:
-            bids[str(ladder["outcomeId"])] = price
+    if not isinstance(orders, dict):
+        orders = {str(row["outcomeId"]): row.get("bids") for row in book.get("outcomeLadders") or []
+                  if isinstance(row, dict) and row.get("outcomeId")}
+    bids = {}
+    for outcome_id, levels in orders.items():
+        funded = funded_bid_levels(levels)
+        if funded:
+            bids[str(outcome_id)] = max(tick for tick, _ in funded)
     return bids
 
 
@@ -205,7 +189,7 @@ def taker_prices(outcome_ids: list[str], book: dict[str, Any] | None) -> dict[st
     buy one side, so it is liquidity for the opposite side. One-sided books still
     price the side that has an opposing bid.
     """
-    if len(outcome_ids) != 2 or not isinstance(book, dict):
+    if len(set(outcome_ids)) != 2 or len(outcome_ids) != 2 or not isinstance(book, dict):
         return {}
     bids = _best_bids(book)
     out: dict[str, float] = {}
@@ -214,9 +198,7 @@ def taker_prices(outcome_ids: list[str], book: dict[str, Any] | None) -> dict[st
         other_bid = bids.get(other)
         if other_bid is None:
             continue
-        price = 1.0 - other_bid
-        if 0.0 < price < 1.0:
-            out[outcome_id] = price
+        out[outcome_id] = (1000 - other_bid) / 1000
     return out
 
 
@@ -263,34 +245,47 @@ def _public_side(
     market_type: str,
     outcome: dict[str, Any],
     strike: float | None,
-    token_side: dict[str, str],
-    home: str,
-    away: str,
+    team_side,
 ) -> str | None:
-    """Side from the strike (spreads), Over/Under text (totals), or a spread token (moneylines)."""
+    """Identify the outcome before verifying the spread's handicap."""
     name = str(outcome.get("name") or "").strip()
     if market_type == "TOTAL":
         match = _TOTAL_OUTCOME.match(name)
         return match.group(1).lower() if match else None
     if market_type == "SPREAD":
         match = _SPREAD_OUTCOME.match(name)
-        signed = _num(match.group("signed")) if match else None
-        if signed is None or strike is None:
+        if not match or strike is None:
             return None
-        if signed == strike:
-            return "home"
-        if signed == _num(-strike):
-            return "away"
-        return None
-    if name.casefold() == home.casefold():
-        return "home"
-    if name.casefold() == away.casefold():
-        return "away"
-    return token_side.get(name.casefold())
+        side = team_side(outcome, match.group("team"))
+        return side if side and _num(match.group("signed")) == _side_line("spread", side, strike) else None
+    return team_side(outcome, name)
 
 
-def _typed_outcome(outcome_id: str, side: str, price: float, description: str) -> dict[str, Any]:
+def _typed_outcome(outcome_id: str, side: str, price: float | None, description: str) -> dict[str, Any]:
     return {"id": outcome_id, "type": _SIDE_TYPE[side], "available": price, "description": description}
+
+
+def _public_team_resolver(event, sport, home, away, tokens):
+    resolver = get_resolver(sport)
+    names = {"home": home, "away": away}
+    identities = {side: resolver.resolve(name, fuzzy=False) for side, name in names.items()}
+    game = event.get("game") or {}
+    native_ids = {side: (game.get(f"{side}Team") or {}).get("id") for side in names}
+
+    def team_side(outcome, name):
+        competitor = outcome.get("competitorId") or (outcome.get("competitor") or {}).get("id")
+        if competitor and any(native_ids.values()):
+            matches = [side for side, native in native_ids.items() if native == competitor]
+        else:
+            token = name.casefold()
+            team = resolver.resolve(name, fuzzy=False)
+            matches = [side for side, full_name in names.items()
+                       if token == full_name.casefold() or (team and team == identities[side])]
+            if not matches:
+                matches = list(tokens.get(token, ()))
+        return matches[0] if len(matches) == 1 else None
+
+    return team_side
 
 
 def _public_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -308,7 +303,11 @@ def _public_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if names is None or (status and status not in OPEN_EVENT_STATUSES):
             continue
         away, home = names
-        token_side: dict[str, str] = {}
+        sport = next((key for key, league in LEAGUE_BY_SPORT.items() if league == event.get("league")), None)
+        if sport is None:
+            continue
+        tokens: dict[str, set[str]] = {}
+        team_side = _public_team_resolver(event, sport, home, away, tokens)
         prepared: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, float]]] = []
         for market in by_event.get(event_id, []):
             market_type = market.get("marketType")
@@ -319,11 +318,13 @@ def _public_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
             prices = taker_prices(ids, books.get(market.get("marketId")) or books.get(str(market.get("marketId") or "")))
             strike = _num(market.get("strike"))
             if market_type == "SPREAD":
-                for outcome in outcomes:
-                    side = _public_side("SPREAD", outcome, strike, {}, home, away)
+                sides = [_public_side("SPREAD", outcome, strike, team_side) for outcome in outcomes]
+                if len(sides) != 2 or set(sides) != {"home", "away"}:
+                    continue
+                for outcome, side in zip(outcomes, sides, strict=True):
                     match = _SPREAD_OUTCOME.match(str(outcome.get("name") or "").strip())
                     if side and match:
-                        token_side[match.group("team").casefold()] = side
+                        tokens.setdefault(match.group("team").casefold(), set()).add(side)
             prepared.append((market, outcomes, prices))
         markets: list[dict[str, Any]] = []
         for market, outcomes, prices in prepared:
@@ -331,9 +332,9 @@ def _public_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
             strike = _num(market.get("strike"))
             built = []
             for outcome in outcomes:
-                side = _public_side(market_type, outcome, strike, token_side, home, away)
+                side = _public_side(market_type, outcome, strike, team_side)
                 price = prices.get(str(outcome.get("outcomeId")))
-                if side is None or price is None:
+                if side is None:
                     continue
                 typed = _typed_outcome(str(outcome["outcomeId"]), side, price, str(outcome.get("name") or ""))
                 if market_type == "TOTAL":
@@ -342,7 +343,7 @@ def _public_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         event, market, outcome, books.get(mid) or {},
                         observed_at=(payload.get("book_observed_at") or {}).get(mid), source="novig.public.catalog")
                 built.append(typed)
-            if not built:
+            if not any(o["available"] is not None for o in built):
                 continue
             markets.append({
                 "id": market.get("marketId"), "type": market_type, "strike": strike,
@@ -406,15 +407,13 @@ def _nbx_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
         built = []
         for outcome in outcomes:
             price = prices.get(str(outcome["id"]))
-            if price is None:
-                continue
             typed = {**outcome, "available": price}
             if market_type == "TOTAL":
                 typed["execution_evidence"] = novig_evidence(
                     event, market, outcome, books.get(str(market["id"])) or {},
                     observed_at=(payload.get("event_observed_at") or {}).get(event_id), source="novig.nbx")
             built.append(typed)
-        if not built:
+        if not any(o["available"] is not None for o in built):
             continue
         bucket = grouped.setdefault(event_id, {
             "id": event_id,

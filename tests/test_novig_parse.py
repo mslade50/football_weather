@@ -268,8 +268,8 @@ def test_nbx_book_overrides_last_trade() -> None:
             }},
         }]},
         "event_books": {"e1": [{"id": "m1", "book": {"outcomeLadders": [
-            {"outcomeId": "h", "bids": [{"price": 0.5}]},
-            {"outcomeId": "a", "bids": [{"price": 0.25}]},
+            {"outcomeId": "h", "bids": [{"price": 0.5, "qty": 100}]},
+            {"outcomeId": "a", "bids": [{"price": 0.25, "qty": 100}]},
         ]}}]},
     }
     rows = parse(payload, "nfl")
@@ -281,7 +281,7 @@ def test_nbx_book_overrides_last_trade() -> None:
 
 @pytest.mark.parametrize("book,expected", [
     (None, []),
-    ({"outcomeLadders": [{"outcomeId": "a", "bids": [{"price": 0.25}]}]}, [("home", 0.75, -300)]),
+    ({"outcomeLadders": [{"outcomeId": "a", "bids": [{"price": 0.25, "qty": 100}]}]}, [("home", 0.75, -300)]),
 ])
 def test_nbx_requires_executable_taker_price(book, expected) -> None:
     payload = {

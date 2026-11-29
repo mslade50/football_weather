@@ -10,7 +10,7 @@ except ModuleNotFoundError as exc:
         raise
     bookfeeds = None
 
-if getattr(bookfeeds, "CONTRACT_VERSION", None) == 1:
+if getattr(bookfeeds, "CONTRACT_VERSION", None) == 1 and getattr(bookfeeds, "CONTRACT_REVISION", 0) >= 2:
     for _name in (
         "betcris", "digests", "evidence", "fees", "kalshi", "novig", "pacing", "polymarket_us", "prophetx", "transport",
     ):

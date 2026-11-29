@@ -39,21 +39,30 @@ export async function alertLiquidity(game, fetchImpl = fetch, now = Date.now(), 
         const payout = l.quantity * value;
         return { ...l, book: q.book, line: q.line, side: 'under', rules_key: rulesKey, settlement_verified: true,
           rules: venue.rules, rules_url: venue.rules_url, coefficient: venue.coefficient, fee_model: venue.fee_model,
+          fee_status: venue.fee_status ?? 'current_fee_verified',
           contract_value: value, cost, payout, roi: Number.isFinite(q.win_prob) && q.win_prob >= 0 && q.win_prob <= 1
             ? q.win_prob * payout / (Number(cost.total) / MICROS) - 1 : null };
       });
       const first = levels[0];
       if (!first) return { update: { ...update, liquidity_status: 'empty', liquidity_reason: 'No offers available' } };
-      const cost = Number(first.cost.total) / MICROS / first.payout;
-      return { levels, update: { ...update, liquidity_status: 'verified', liquidity_shares: first.quantity,
-        execution_status: 'public_taker_depth_verified', fee_status: 'current_fee_verified',
+      // At a shared price, charge each underlying fill and report all available size.
+      const top = levels.filter(level => level.price === first.price);
+      const quantity = top.reduce((sum, level) => sum + level.quantity, 0);
+      const payout = top.reduce((sum, level) => sum + level.payout, 0);
+      const principal = top.reduce((sum, level) => sum + level.cost.principal, 0n);
+      const fees = top.reduce((sum, level) => sum + level.cost.fee, 0n);
+      const debit = Number(principal + fees) / MICROS;
+      const cost = debit / payout;
+      return { levels, update: { ...update, liquidity_status: 'verified', liquidity_shares: quantity,
+        execution_status: 'public_taker_depth_verified', fee_status: first.fee_status,
         rules_key: rulesKey, settlement_verified: true, rules: venue.rules, rules_url: venue.rules_url,
         contract_value: first.contract_value,
-        liquidity_dollars: Number(first.cost.principal) / MICROS,
-        liquidity_fees: Number(first.cost.fee) / MICROS, liquidity_debit: Number(first.cost.total) / MICROS,
-        liquidity_payout: first.payout, fee_model: venue.fee_model, fee_coefficient: venue.coefficient,
+        liquidity_dollars: Number(principal) / MICROS,
+        liquidity_fees: Number(fees) / MICROS, liquidity_debit: debit,
+        liquidity_payout: payout, fee_model: venue.fee_model, fee_coefficient: venue.coefficient,
         cost_prob: cost, odds: Math.round(cost >= .5 ? -100 * cost / (1 - cost) : 100 * (1 - cost) / cost),
-        ev_roi: first.roi, quote_observed_at: q.updated_at, depth_fetched_at: venue.depth_fetched_at,
+        ev_roi: first.roi === null ? null : q.win_prob / cost - 1,
+        quote_observed_at: q.updated_at, depth_fetched_at: venue.depth_fetched_at,
         updated_at: venue.depth_fetched_at } };
     } catch (error) { return { update: { ...update, liquidity_reason: error.message } }; }
   }));
@@ -94,7 +103,7 @@ export async function alertLiquidity(game, fetchImpl = fetch, now = Date.now(), 
     result.payout_capacity += level.payout;
     result.allocations.push({ book: level.book, line: level.line, side: 'under', rules_key: level.rules_key,
       settlement_verified: true, rules: level.rules, rules_url: level.rules_url, ev_roi: level.roi, quantity: level.quantity,
-      ask: level.price, contract_value: level.contract_value, fee_model: level.fee_model,
+      ask: level.price, contract_value: level.contract_value, fee_model: level.fee_model, fee_status: level.fee_status,
       payout_if_win: level.payout, principal: Number(cost.principal) / MICROS,
       fees: Number(cost.fee) / MICROS, spend: Number(cost.total) / MICROS,
       all_in_price: Number(cost.total) / MICROS / level.payout,

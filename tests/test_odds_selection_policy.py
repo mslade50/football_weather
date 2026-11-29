@@ -50,7 +50,8 @@ def test_prophetx_provider_favourite_changes_final_fixture_winner():
     rows = prophetx.parse_payload(load("prophetx", "cfb.json"), "cfb", scraped_at=NOW)
     chosen = select_main_lines(rows)
     candidates = select_main_lines([replace(r, is_main=True) for r in rows])
-    assert sum(a != b for a, b in zip(chosen, candidates, strict=True)) == 44
+    # The unconstrained candidate now uses the midpoint of paired exchange asks.
+    assert sum(a != b for a, b in zip(chosen, candidates, strict=True)) == 40
 
 
 def test_novig_standalone_parser_keeps_one_pair_for_cli_and_is_idempotent():

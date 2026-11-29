@@ -26,8 +26,8 @@ excluded by id + name.  Within a ladder the best (highest American) priced
 order wins; ``odds`` is ``null`` where no liquidity is posted, so a side can be
 missing.  ``favourite: true`` marks the exchange's main line (``is_main``).
 
-ProphetX is an exchange, so ``prob_raw`` is the implied probability of the
-best takeable price (no vig to strip; ARCH §7.3).
+The gross takeable price supplies ``prob_raw``. Paired offers produce a
+midpoint, and the return comparison uses an isolated-position commission.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from datetime import datetime
 from typing import Any
 
 from pipeline.contracts import GameLine, game_line
+from pipeline.model.total_prices import prophetx_straight_cost
 from pipeline.odds.ids import provisional_game_id as build_game_id
 from pipeline.odds.parsers.common import parse_utc, positive_zero, valid_lines
 
@@ -238,6 +239,7 @@ def _make(ev: RawEvent, mkt: str, side: str, odds: int, line: float | None, is_m
     if not isinstance(odds, (int, float)) or abs(odds) < 100:
         return None
     line = positive_zero(line)
+    gross_prob = american_to_prob(odds)
     return game_line(
         sport=ev.sport,
         game_id=ev.game_id,
@@ -246,7 +248,8 @@ def _make(ev: RawEvent, mkt: str, side: str, odds: int, line: float | None, is_m
         side=side,
         odds=odds,
         line=line,
-        prob_raw=american_to_prob(odds),
+        prob_raw=gross_prob,
+        cost_prob=prophetx_straight_cost(gross_prob),
         is_main=is_main,
         source_id=f"{ev.event_id}:{_text(sel.get('line_id')) or side}",
         scraped_at=scraped_at,

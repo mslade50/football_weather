@@ -45,7 +45,7 @@ def novig_payload(source="public"):
               "outcomes": [{"outcomeId": "synthetic-under", "name": "Under 46.5"},
                            {"outcomeId": "synthetic-over", "name": "Over 46.5"}]}
     book = {"marketId": market["marketId"], "seq": 7,
-            "orders": {"synthetic-over": [{"price": ".45123", "qty": 100}, {"price": ".45123", "qty": 50}],
+            "orders": {"synthetic-over": [{"price": ".45", "qty": 100}, {"price": ".45", "qty": 50}],
                        "synthetic-under": [{"price": ".51", "qty": 75}]}}
     if source == "public":
         return {"source": source, "events": [{"items": [event]}], "markets": [{"items": [market]}],
@@ -110,7 +110,7 @@ def test_kalshi_yes_book_price_is_bid_for_under_never_rounded_odds_or_volume():
 def test_novig_opposing_bid_quantity_and_fee_phase_survive_parsing(source):
     rows = quotes(novig, novig_payload(source))
     ev = rows["under"].execution_evidence
-    assert ev["native_quote"]["native_price"] == "0.54877"
+    assert ev["native_quote"]["native_price"] == "0.55"
     assert ev["native_quote"]["native_quantity"] == "150"
     assert ev["native_quote"]["quantity_unit"] == "one_cent_contracts"
     assert ev["native_quote"]["observed_at"] == NOW.isoformat()
@@ -154,7 +154,7 @@ def test_missing_token_bad_size_and_mismatched_book_are_not_certified():
     payload = novig_payload()
     payload["books"]["synthetic-market"]["orders"]["synthetic-over"][0]["qty"] = "1.5"
     ev = quotes(novig, payload)["under"].execution_evidence
-    assert ev["native_quote"]["native_quantity"] is None
+    assert ev["native_quote"]["native_quantity"] == "50"  # only the funded, whole-contract row
     payload["books"]["synthetic-market"]["marketId"] = "different-market"
     ev = quotes(novig, payload)["under"].execution_evidence
     assert ev["native_quote"]["native_price"] is None
@@ -172,7 +172,7 @@ def test_collection_clock_is_per_kalshi_page_not_series_completion(monkeypatch):
     monkeypatch.setattr(collector, "datetime", SimpleNamespace(now=lambda tz: next(stamps)))
     monkeypatch.setattr(collector, "PAGE_LIMIT", 1)
     pages = [{"events": [{"event_ticker": "synthetic-first"}], "cursor": "next"},
-             {"events": [{"event_ticker": "synthetic-second"}]}]
+             {"events": [{"event_ticker": "synthetic-second"}], "cursor": ""}]
     monkeypatch.setattr(api, "get_with_retry", AsyncMock(side_effect=[
         SimpleNamespace(json=lambda page=page: page) for page in pages]))
     scraper = collector.KalshiScraper()

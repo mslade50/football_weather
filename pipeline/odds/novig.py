@@ -87,16 +87,10 @@ def quote_balance(market: dict[str, Any], book: dict[str, Any] | None) -> float 
     outcomes = [o for o in market.get("outcomes") or [] if isinstance(o, dict) and o.get("outcomeId")]
     if market_type not in ("SPREAD", "TOTAL") or len(outcomes) != 2:
         return None
-    strike = novig_parser._num(market.get("strike"))
     prices = novig_parser.taker_prices([str(o["outcomeId"]) for o in outcomes], book)
-    sided: dict[str, float] = {}
-    for outcome in outcomes:
-        side = novig_parser._public_side(market_type, outcome, strike, {}, "", "")
-        price = prices.get(str(outcome["outcomeId"]))
-        if side and price is not None:
-            sided[side] = price
-    needed = ("home", "away") if market_type == "SPREAD" else ("over", "under")
-    have = [sided[side] for side in needed if side in sided]
+    # The probe ranks both bids symmetrically. Team assignment belongs to
+    # catalog parsing, which has the event and can validate the identities.
+    have = list(prices.values())
     if len(have) == 2:
         return max(abs(price - 0.5) for price in have)
     if len(have) == 1:

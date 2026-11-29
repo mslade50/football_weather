@@ -41,6 +41,15 @@ test('Missing or corrupt immutable payload returns unavailable instead of mixed 
   assert.equal((await handleFetch(new Request('https://fixture.invalid/data/meta.json'), { ODDS: bucket(store) })).status, 503);
 });
 
+test('An explicit archive resolves without a current pointer and never falls back', async () => {
+  const store = new Map(), archive = seal(store, 'archive');
+  store.set('board/games_nfl.json', '{"games":[{"run_id":"other"}]}');
+  const pinned = await pinPublication(bucket(store), archive.publication.generation);
+  assert.equal(pinned.verified, true);
+  assert.equal((await (await pinned.bucket.get('board/games_nfl.json')).json()).games[0].run_id, 'archive');
+  await assert.rejects(pinPublication(bucket(store), '0'.repeat(64)), /manifest missing/);
+});
+
 test('Quote response deadline includes a noncooperative R2 publication read', async () => {
   const started = performance.now();
   const env = { ODDS: { get: () => new Promise(() => {}), put: () => assert.fail('No quote writes') } };

@@ -13,18 +13,21 @@ function fromBytes(body) {
     text: async () => new TextDecoder().decode(body), arrayBuffer: async () => body.buffer };
 }
 export async function pinPublication(bucket, requestedGeneration = null) {
-  const obj = await bucket.get('board/meta.json');
-  if (!obj) return { bucket, meta: {}, verified: false };
-  let meta = await obj.json(), manifest;
-  if (!meta.publication && !requestedGeneration) return { bucket, meta: { ...meta, publication_status: 'legacy_unverified' }, verified: false };
-  const generation = requestedGeneration || meta.publication?.generation;
+  let meta;
+  if (requestedGeneration === null) {
+    const obj = await bucket.get('board/meta.json');
+    if (!obj) return { bucket, meta: {}, verified: false };
+    meta = await obj.json();
+    if (!meta.publication) return { bucket, meta: { ...meta, publication_status: 'legacy_unverified' }, verified: false };
+  }
+  const generation = requestedGeneration ?? meta.publication.generation;
   if (!/^[a-f0-9]{64}$/.test(generation || '')) throw new Error('Publication generation invalid');
   const prefix = `board/generations/${generation}/`;
   const m = await bucket.get(prefix + 'manifest.json');
   if (!m) throw new Error('Publication manifest missing');
   const raw = await bytes(m);
   if (await sha(raw) !== generation) throw new Error('Publication manifest checksum mismatch');
-  manifest = JSON.parse(new TextDecoder().decode(raw));
+  const manifest = JSON.parse(new TextDecoder().decode(raw));
   if (manifest.schema_version !== 1 || !manifest.objects || !['meta.json', 'games_nfl.json', 'games_cfb.json'].every(n => manifest.objects[n])
       || Object.keys(manifest.objects).some(n => !NAMES.has(n))) throw new Error('Publication manifest incomplete');
   const read = async name => {

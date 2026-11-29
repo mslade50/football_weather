@@ -114,8 +114,17 @@ def devig_pair(odds_a: int, odds_b: int) -> tuple[float, float]:
     return _clamp(pa / s), _clamp(pb / s)
 
 
-def vigfree_prob(line: GameLine, other: GameLine | None) -> float:
-    """Vig-free probability for ``line``'s side. Exchanges carry ``prob_raw``."""
+_TAKER_ASK_BOOKS = {"novig", "prophetx"}
+
+
+def vigfree_prob(line: GameLine, other: GameLine | None) -> float | None:
+    """For paired exchange asks, use the midpoint between this ask and the opposing bid."""
+    if line.book in _TAKER_ASK_BOOKS:
+        if other is None or (line.book == "novig" and line.source_id != other.source_id):
+            return None
+        ask = line.prob_raw if line.prob_raw is not None else american_to_prob(line.odds)
+        opposing_ask = other.prob_raw if other.prob_raw is not None else american_to_prob(other.odds)
+        return _clamp((ask + 1 - opposing_ask) / 2)
     if line.book in EXCHANGE_BOOKS and line.prob_raw is not None:
         return _clamp(line.prob_raw)
     if other is None:
@@ -320,7 +329,19 @@ def consensus(sport: str, lines: Iterable[GameLine], market: str, now: datetime 
     nums: list[float] = []
     wts: list[float] = []
     books: dict[str, float] = {}
+    fair_at_book: dict[str, float] = {}
     for book, sides in per_book.items():
+        a, b = sides.get(primary), sides.get(_OPPOSITE[primary])
+        if a is not None:
+            p = vigfree_prob(a, b)
+        elif b is not None:
+            other = vigfree_prob(b, None)
+            p = 1 - other if other is not None else None
+        else:
+            continue
+        if p is None:
+            continue
+        fair_at_book[book] = p
         gl = next(iter(sides.values()))
         num = _home_line(gl)
         books[book] = num
@@ -330,7 +351,7 @@ def consensus(sport: str, lines: Iterable[GameLine], market: str, now: datetime 
     if n == 0:
         return Consensus(sport, market, None, None, 0, None, True, {}, C.SPREAD_SRC_FALLBACK if market == "spread" else None)
     src: str | None = None
-    ref_book = max(per_book, key=book_weight)
+    ref_book = max(books, key=book_weight)
     if market == "spread":
         avg, src = average_spread(books)
         if avg is None:
@@ -343,15 +364,7 @@ def consensus(sport: str, lines: Iterable[GameLine], market: str, now: datetime 
     # move every book's devigged primary-side prob to the consensus line
     probs: list[float] = []
     pw: list[float] = []
-    for book, sides in per_book.items():
-        a = sides.get(primary)
-        b = sides.get(_OPPOSITE[primary])
-        if a is None and b is None:
-            continue
-        if a is not None:
-            p = vigfree_prob(a, b)
-        else:
-            p = 1.0 - vigfree_prob(b, None)  # type: ignore[arg-type]
+    for book, p in fair_at_book.items():
         p += shift(sport, market, books[book], line, primary)
         probs.append(_clamp(p))
         pw.append(book_weight(book))
@@ -500,7 +513,7 @@ def evaluate_game(
                 other = sides.get(_OPPOSITE[side])
                 vf = vigfree_prob(gl, other)
                 num = _home_line(gl)
-                if fr is None or cn.thin:
+                if fr is None or cn.thin or vf is None:
                     ep = epr = fp = None
                 else:
                     ep = edge_pts(market, side, fr, num)

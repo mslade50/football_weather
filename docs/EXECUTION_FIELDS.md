@@ -58,7 +58,7 @@ venue-specific fields can be omitted when inapplicable. UTC clocks use ISO 8601.
 | `fee.charged` | string or null | Kalshi/US `taker`; Novig catalog `ALWAYS` / `WHEN_LIVE` (unknown values remain visible) | Missing Novig schedule; legacy evidence |
 | `fee.phase` | string or null | Novig `pregame` only for explicit `OPEN_PREGAME` event status | Status not explicit pregame; other venues omit |
 | `fee.source` | string | Exact catalog fee fields | Legacy evidence missing |
-| `fee.rounding_rule` | string or null | Kalshi: fee ceiling to 1 microdollar, total debit ceiling to 100 microdollars; Novig: USD 5 decimals half-up; US: USD cent half-even | Legacy evidence missing |
+| `fee.rounding_rule` | string or null | Kalshi: fee ceiling to 1 microdollar, total debit ceiling to 100 microdollars; Novig: USD 5-decimal ceiling; US: USD cent half-even | Legacy evidence missing |
 | `fee.rounding_micros` | integer string or null | Conservative rounding allowance in USD microdollars: Kalshi `100`, Novig `10`, US `10000`; use with the full rule, not as a claim all fees round up | Legacy evidence missing |
 | `fee.rounding_source` | string | Kalshi `pipeline.odds.kalshi_fees.effective_price`; Novig/US existing `site/worker/execution-preview.js` fee models | Legacy evidence missing |
 | `fee.account_verified` | boolean | Always false: collectors do not read account fee overrides | Never true in v1; missing on legacy evidence |
@@ -91,12 +91,19 @@ outcome's opposing best-bid quantity. Its `WHEN_LIVE` coefficient is zero only
 when `OPEN_PREGAME` and a valid listed rate are explicitly present. Unknown live
 phase remains null; the execution service must recheck phase and fees at send time.
 
-Rounding sources are existing code, not a new account or exchange attestation.
-The Kalshi parser already uses direct-member rounding. Novig and US rounding
-rules document the existing Worker preview implementations; this change does
-not alter their parser prices. Account fees, settlement equivalence, freshness,
-available balance and approvals still require downstream checks. An explicit
-current signal does not imply positive fee-adjusted edge or executable depth.
+Kalshi previews use direct-member rounding. Novig rounds each charged fill up
+to $0.00001. Public Polymarket US prices use an estimated manual fee profile.
+From 2026-11-25 at 21:45 ET, the unknown tier uses the standard retail Tier 1
+coefficient of 0.11 as its gross estimate. The API fee is a separate scenario.
+Account overrides, onboarding and rebates require account evidence.
+
+**Novig football fee transition, effective December 1, 2026.** The published
+game-line coefficients are 0.03 pregame and 0.06 live. A single pregame fill
+of 10,000 one-cent contracts at 0.50 costs $50.75 including the $0.75 fee.
+Before the effective date, the current `WHEN_LIVE` schedule charges zero
+pregame. Confirm the post-cutover catalog `fee` payload for both phases before
+mapping new fields or publishing fee-inclusive list EV for that schedule.
+[Novig trading fees](https://docs.novig.com/api/concepts/fees)
 
 Treatments are verbatim excerpts (or an explicit Novig void enum), not a policy
 interpreter. A cancellation clause does not establish every postponement case.

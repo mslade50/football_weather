@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -247,26 +247,12 @@ class GameMatcher:
 
 
 def _flip_line(ln: GameLine, game_id: str) -> GameLine:
-    side = _FLIP.get(ln.side, ln.side)
-    return GameLine(
-        sport=ln.sport, game_id=game_id, book=ln.book, market=ln.market, side=side, odds=ln.odds,
-        line=ln.line, prob_raw=ln.prob_raw, is_main=ln.is_main, source_id=ln.source_id,
-        scraped_at=ln.scraped_at, run_id=ln.run_id, outcome_ids=ln.outcome_ids,
-        source_updated_at=ln.source_updated_at, expires_at=ln.expires_at,
-        actionable_until=ln.actionable_until,
-        execution_evidence=ln.execution_evidence,
-    )
+    return replace(ln, game_id=game_id, side=_FLIP.get(ln.side, ln.side),
+                   outcome_ids={_FLIP.get(side, side): native for side, native in ln.outcome_ids.items()})
 
 
 def _rekey(ln: GameLine, game_id: str) -> GameLine:
-    return GameLine(
-        sport=ln.sport, game_id=game_id, book=ln.book, market=ln.market, side=ln.side, odds=ln.odds,
-        line=ln.line, prob_raw=ln.prob_raw, is_main=ln.is_main, source_id=ln.source_id,
-        scraped_at=ln.scraped_at, run_id=ln.run_id, outcome_ids=ln.outcome_ids,
-        source_updated_at=ln.source_updated_at, expires_at=ln.expires_at,
-        actionable_until=ln.actionable_until,
-        execution_evidence=ln.execution_evidence,
-    )
+    return replace(ln, game_id=game_id)
 
 
 def canonicalize(

@@ -196,8 +196,8 @@ def test_forbidden_with_credentials_uses_nbx_books(monkeypatch):
             return httpx.Response(200, json=[{
                 "id": "m1",
                 "book": {"outcomeLadders": [
-                    {"outcomeId": "h", "bids": [{"price": 0.5}]},
-                    {"outcomeId": "a", "bids": [{"price": 0.5}]},
+                    {"outcomeId": "h", "bids": [{"price": 0.5, "qty": 100}]},
+                    {"outcomeId": "a", "bids": [{"price": 0.5, "qty": 100}]},
                 ]},
             }])
         return httpx.Response(500, json={"message": path})
@@ -275,8 +275,8 @@ def test_catalog_reads_the_balanced_strike_not_the_whole_ladder(monkeypatch):
             bid = "0.5" if index == 5 else "0.9"
             other = "0.5" if index == 5 else "0.05"
             return httpx.Response(200, json={"marketId": market_id, "orders": {
-                f"h{index}": [{"price": bid}],
-                f"a{index}": [{"price": other}],
+                f"h{index}": [{"price": bid, "qty": 100}],
+                f"a{index}": [{"price": other, "qty": 100}],
             }})
         return httpx.Response(404, json={})
 

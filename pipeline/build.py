@@ -1322,6 +1322,10 @@ def stage_odds(
             last[ln.key] = {"line": ln.line, "odds": ln.odds, "ts": utc_iso(ln.scraped_at) if ln.scraped_at else now,
                             "available": True, "source_id": ln.source_id, "outcome_ids": ln.outcome_ids,
                             "execution_evidence": ln.execution_evidence}
+            if ln.prob_raw is not None:
+                last[ln.key]["prob_raw"] = ln.prob_raw
+            if ln.cost_prob is not None:
+                last[ln.key]["cost_prob"] = ln.cost_prob
             if ln.source_updated_at is not None:
                 last[ln.key]["source_updated_at"] = utc_iso(ln.source_updated_at)
             if ln.expires_at is not None:
@@ -1431,6 +1435,7 @@ def carry_forward_lines(archive: dict, sport: str, active_ids: set[str], scraped
         try:
             out.append(GameLine(sport=sport, game_id=game_id, book=book, market=market, side=side,
                                 odds=int(odds), line=val.get("line"), is_main=True, scraped_at=quoted_at,
+                                prob_raw=val.get("prob_raw"), cost_prob=val.get("cost_prob"),
                                 source_id=val.get("source_id"), outcome_ids=val.get("outcome_ids") or {},
                                 execution_evidence=val.get("execution_evidence") or {},
                                 source_updated_at=pstate.parse_utc(val.get("source_updated_at")), expires_at=expires_at,

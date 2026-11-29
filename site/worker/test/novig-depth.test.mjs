@@ -69,6 +69,16 @@ test('Different contract sizes rank by fee-inclusive cost per payout dollar and 
   }
 });
 
+test('Charged same-price Novig orders retain separate fill rounding', async () => {
+  const overrides = { market: { fee: { coefficient: '.06', charged: 'ALWAYS' } },
+    book: { orders: { [over]: [{ price: '.995', qty: 1 }, { price: '.995', qty: 1 }] } } };
+  const venue = await novigDepth(ref, game, fetcher(overrides));
+  assert.deepEqual(venue.levels, [{ price: .005, quantity: 1 }, { price: .005, quantity: 1 }]);
+  const result = await alertLiquidity(game, fetcher(overrides));
+  assert.equal(result.quotes[0].liquidity_shares, 2);
+  assert.equal(result.quotes[0].liquidity_fees, .00002);
+});
+
 test('Novig rejects missing mappings, mismatched events/outcomes, in-play, unknown fees and malformed depth', async () => {
   for (const override of [
     { event: { status: 'OPEN_INGAME' } }, { event: { eventId: marketId } }, { event: { league: 'NCAAF' } },

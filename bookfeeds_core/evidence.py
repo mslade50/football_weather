@@ -223,18 +223,13 @@ def novig_evidence(
         levels = next(
             (row.get("bids") for row in book.get("outcomeLadders") or [] if str(row.get("outcomeId")) == other), None
         )
-    valid = [
-        row for row in levels or [] if isinstance(row, dict) and decimal(row.get("price"), probability=True) is not None
-    ]
-    best = max((Decimal(str(row["price"])) for row in valid), default=None)
-    at_best = [row for row in valid if Decimal(str(row["price"])) == best]
-    sizes = [decimal(row.get("qty")) for row in at_best]
-    sizes = [q if q is not None and Decimal(q) == Decimal(q).to_integral_value() else None for q in sizes]
-    quantity = (
-        str(sum((Decimal(q) for q in sizes), Decimal(0))) if sizes and all(q is not None for q in sizes) else None
-    )
+    from .novig import funded_bid_levels
+
+    valid = funded_bid_levels(levels)
+    best = max((tick for tick, _ in valid), default=None)
+    quantity = str(sum(qty for tick, qty in valid if tick == best)) if best is not None else None
     # GraphQL available is a native taker price, but supplies no certified size.
-    price = complement(best) if best is not None else decimal(outcome.get("available"), probability=True)
+    price = decimal(Decimal(1000 - best) / 1000) if best is not None else decimal(outcome.get("available"), probability=True)
     fee = market.get("fee") if isinstance(market.get("fee"), dict) else {}
     rate = decimal(fee.get("coefficient"))
     if rate is not None and Decimal(rate) > 1:
@@ -272,7 +267,7 @@ def novig_evidence(
             "charged": charged,
             "source": source + ".fee",
             "phase": "pregame" if pregame else None,
-            "rounding_rule": "usd_5_decimal_places_half_up",
+            "rounding_rule": "usd_5_decimal_places_ceiling",
             "rounding_micros": _micros(NOVIG_FEE_QUANTUM),
             "rounding_source": rounding_source,
             "account_verified": False,

@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Any
 
@@ -15,6 +16,27 @@ OPEN_MARKETS_URL = "https://api.novig.com/nbx/v2/emm/markets/open"
 EVENT_MARKETS_URL = "https://api.novig.com/nbx/v2/emm/events/getMarketsByEvent"
 PUBLIC_HEADERS = {"Accept": "application/json"}
 logger = logging.getLogger(__name__)
+
+
+def funded_bid_levels(rows: Any) -> list[tuple[int, int]]:
+    """Return (price in thousandths, whole contracts) on the native Novig grid."""
+    levels = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            price = Decimal(str(row.get("price")))
+            quantity = Decimal(str(row.get("qty", row.get("quantity"))))
+            if not 0 < price < 1 or not quantity.is_finite() or quantity <= 0:
+                continue
+        except InvalidOperation:
+            continue
+        tick = price * 1000
+        if (tick != tick.to_integral_value() or quantity != quantity.to_integral_value()
+                or (50 < tick < 950 and tick % 5)):
+            continue
+        levels.append((int(tick), int(quantity)))
+    return levels
 
 
 class NovigCatalogRejected(FatalScrapeError):

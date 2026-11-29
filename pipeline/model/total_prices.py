@@ -50,6 +50,11 @@ def expected_roi(win: float, push: float, cost: float) -> float:
     return win / cost + push - 1
 
 
+def prophetx_straight_cost(gross_prob: float) -> float:
+    """Break-even probability after the standard fee on isolated winning profit."""
+    return 1 / (1 + .98 * (1 / gross_prob - 1))
+
+
 def compare_totals(sport: str, lines: Iterable[GameLine], fair: Any, *, now: datetime | None = None,
                    game: Any = None, process: dict | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
@@ -86,9 +91,13 @@ def compare_totals(sport: str, lines: Iterable[GameLine], fair: Any, *, now: dat
                 win, push, loss = outcome_probabilities(sport, fair.fair_total, float(row.line), side, base)
             except ValueError:
                 continue
-            cost = american_to_prob(row.odds)  # exchange parsers already include taker fees
+            cost = row.cost_prob
+            if cost is None:
+                gross = american_to_prob(row.odds)
+                cost = prophetx_straight_cost(gross) if book == "prophetx" else gross
             roi = expected_roi(win, push, cost)
             target = "quotes" if book in EXECUTION_BOOKS else "reference_quotes"
+            fee_profile = (row.execution_evidence.get("fee") or {}).get("pricing_profile")
             result[target].append({"book": book, "side": side, "line": row.line, "odds": row.odds,
                                      "cost_prob": cost, "win_prob": win, "push_prob": push, "loss_prob": loss,
                                      "fair_cost": win / (1 - push), "ev_roi": roi,
@@ -96,7 +105,8 @@ def compare_totals(sport: str, lines: Iterable[GameLine], fair: Any, *, now: dat
                                      "source_updated_at": row.source_updated_at.isoformat() if row.source_updated_at else None,
                                      "expires_at": row.expires_at.isoformat() if row.expires_at else None,
                                      "execution_status": "posted_quote_depth_unverified" if book in EXECUTION_BOOKS else "reference_only",
-                                     "fee_status": "requires_current_depth_fee_verification" if book in EXECUTION_BOOKS else "reference_only"})
+                                     "fee_status": fee_profile or ("requires_current_depth_fee_verification"
+                                                   if book in EXECUTION_BOOKS else "reference_only")})
             if book in EXECUTION_BOOKS and game is not None:
                 from pipeline.odds.execution_evidence import publish_evidence
 
