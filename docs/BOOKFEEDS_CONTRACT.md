@@ -1,8 +1,8 @@
 # Bookfeeds extraction contract
 
-`bookfeeds_core/` owns read-only provider requests, request pacing, exchange fee calculations and native catalog evidence. It runs on Python 3.10+ with `httpx`. The optional `curl_cffi` dependency is loaded only when transport helpers need it. The package imports neither application's modules. Importing it does not load credentials, open a connection, or start a job.
+`mslade50/bookfeeds` owns read-only provider requests, request pacing, exchange fee calculations and native catalog evidence. It runs on Python 3.10+ with `httpx`. The optional `curl_cffi` dependency is loaded only when transport helpers need it. The package imports neither application's modules. Importing it does not load credentials, open a connection, or start a job.
 
-Copy the tracked files in `bookfeeds_core/` and `tests/bookfeeds_contract/` from the same revision into the root of `golf_scraping`. Run the portable tests from that root with `python -m pytest tests/bookfeeds_contract -q --confcutdir tests/bookfeeds_contract`. They use `httpx.MockTransport`, synthetic provider-shaped JSON and injected clocks/sleeps. They require no repository fixtures, remote access, credentials, or real waiting.
+`bookfeeds_core` keeps the existing Python import paths. It uses an installed `bookfeeds` package with contract version 1 or the source snapshot in this checkout. Golf uses the same contract for fee rounding, request pacing and canonical evidence digests. Run the portable fixtures here with `python -m pytest tests/bookfeeds_contract -q`. They use `httpx.MockTransport`, synthetic provider-shaped JSON and injected clocks and sleeps.
 
 ## Request contract
 

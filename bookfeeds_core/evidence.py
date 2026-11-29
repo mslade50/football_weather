@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict
 
+from .digests import canonical_hash as canonical_hash
 from .fees import (
     KALSHI_DEBIT_QUANTUM,
     NOVIG_FEE_QUANTUM,
