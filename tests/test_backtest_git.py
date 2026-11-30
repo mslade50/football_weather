@@ -102,6 +102,25 @@ def test_replay_drops_post_kick_leads_and_tiers() -> None:
     assert list(s.tier) == ["Low Impact", "No Impact", "High Impact", "High Impact", "High Impact"]
 
 
+@pytest.mark.parametrize(("sport", "roof", "venue_roof"), [
+    ("nfl", "closed", "retractable"), ("nfl", "outdoors", "dome"), ("cfb", None, "dome"),
+    ("cfb", "retractable_closed", "retractable"), ("cfb", "covered", "open"),
+])
+def test_covered_historical_replay_does_not_shade_or_alert(sport, roof, venue_roof):
+    inputs = _series().assign(sport=sport, roof=roof, wind_fg=28, temp_fg=40)
+    replayed = bg.replay(inputs, venue_roofs={"TAM00": venue_roof})
+    assert replayed.gs_fg.eq(0).all()
+    assert replayed.tier.eq("No Impact").all()
+    assert not bg.summarize_games(replayed).alert.iat[0]
+
+
+def test_replay_excludes_archive_published_at_kickoff():
+    inputs = _series().assign(commit_date="2024-09-22T17:00:00Z")
+    replayed = bg.replay(inputs)
+    assert replayed.empty
+    assert replayed.attrs == {"post_kickoff_snapshots": len(inputs), "post_kickoff_only_games": 1}
+
+
 def test_summarize_alert_and_close_selection() -> None:
     g = bg.summarize_games(_series()).iloc[0]
     assert g.alert and g.alert_total == 42.5 and g.alert_tier == "High Impact"

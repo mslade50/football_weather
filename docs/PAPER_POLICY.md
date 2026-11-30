@@ -127,6 +127,41 @@ transport retries and weekly result enrichment. It cannot recover an unobserved
 quote or guarantee a fresh close when polling misses kickoff. Review the
 checkpoint size/job duration at season end before scaling to many seasons.
 
+## Local CFB ledger
+
+To materialize a local copy after the existing capture or weekly grade job has
+made its inputs available on disk, run from the repository root:
+
+```sh
+python -m pipeline.prospective_cfb_ledger --captures data/paper/captures --results data/board/backtest.json
+```
+
+`--captures` accepts locally retained normalized paper captures or complete
+snapshots with requested-book metadata. Keep the capture history from the first
+run onward so the materializer can replay the original decisions and controls.
+The default output is `data/paper/prospective_cfb_ledger.jsonl`. Each threshold
+has its own first-crossing row. `opportunity` events freeze the forecast, quote
+attempts and control IDs. The latest `grade` event by `entry_id` holds the final
+score and the FanDuel, best-book and same-book control grades. Ages measure time
+from the scrape to the decision or kickoff. Post-vig ROI is net profit on one
+paper unit, so `0.9091` represents a win at −110. A rescheduled game is excluded
+from grading. Identical inputs append zero events.
+
+The archive audit can use the local 2026 SQLite and board mirrors and the
+optional offline score CSV:
+
+```sh
+python -m pipeline.prospective_cfb_ledger --mirror tmp/live/d1.sqlite --results tmp/live/board/backtest.json --mirror-scores tmp/deep/w5_live/scores.csv
+```
+
+The mirror opens read-only. Its rows carry `source=historical_d1_replay` and
+use the merged forecast and the contributing run's finish time. Historical
+quotes and closes require two sides at one recorded scrape. The change-only
+mirror cannot certify that a price stayed available or reveal unrecorded
+withdrawals. The separate `source=prospective_ifs` rows require the four IFS
+hours and the requested FanDuel capture. Group by `source` before computing
+results. Each run prints quote, close, score and exclusion coverage.
+
 ## Maintenance and recovery
 
 1. Weekly: inspect capture/grade age, gaps, rejections, missing quotes and fresh

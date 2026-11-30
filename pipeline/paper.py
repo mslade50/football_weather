@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from statistics import mean
 from typing import Any
 
+from pipeline.stadiums.roofs import roof_is_covered
+
 VERSION = 1
 POLICY = {
     "id": "ifs-first-observed-v1",
@@ -81,6 +83,15 @@ def decimal(odds: float) -> float:
     return 1 + (odds / 100 if odds > 0 else 100 / -odds)
 
 
+def best_quote(quotes: dict) -> dict | None:
+    return max((q for q in quotes.values() if q["odds"] >= -120),
+               key=lambda q: (q["line"], decimal(q["odds"]), q["book"]), default=None)
+
+
+def control_group(observation: dict) -> tuple:
+    return tuple(observation[k] for k in ("sport", "season", "week", "lead_day"))
+
+
 def quotes(card: dict, now: datetime) -> tuple[dict, dict]:
     """Require matching, fresh over/under observations from an allowed sportsbook."""
     out, rejected = {}, {}
@@ -131,7 +142,9 @@ def observation(card: dict, now: datetime) -> dict:
         reasons.append("outside_24_to_144h_window")
     if card.get("status") not in ("scheduled", "pre", "STATUS_SCHEDULED"):
         reasons.append("not_scheduled")
-    if stadium.get("roof_state") not in ("outdoors", "open") or stadium.get("roof_type") == "dome":
+    if (stadium.get("roof_state") not in ("outdoors", "open")
+            or roof_is_covered(stadium.get("roof_type"), stadium.get("roof_state"))
+            or roof_is_covered(None, card.get("roof_state"))):
         reasons.append("roof_not_confirmed_exposed")
     fetched = stamp(wx.get("fetched_at"))
     if fetched is None or not timedelta(0) <= now - fetched <= timedelta(hours=6) or wx.get("point_aged") is not False:
@@ -205,16 +218,15 @@ def capture(state: dict, cards: list[dict], run_id: str, now: datetime, *, reque
             if o["wind_mph"] < threshold or key in out["flags"]:
                 continue
             fixed = POLICY["fixed_books"][o["sport"]]
-            best = [q for q in o["quotes"].values() if q["odds"] >= -120]
-            best_quote = max(best, key=lambda q: (q["line"], decimal(q["odds"]), q["book"])) if best else None
+            best = best_quote(o["quotes"])
             variants = {}
-            for name, q in (("fixed", o["quotes"].get(fixed)), ("best", best_quote)):
+            for name, q in (("fixed", o["quotes"].get(fixed)), ("best", best)):
                 book = q["book"] if q else fixed
                 controls = [{"game_id": c["game_id"], "kickoff_utc": c["kickoff_utc"],
                              "observed_at": c["observed_at"], "wind_mph": c["wind_mph"],
                              "quotes": {book: copy.deepcopy(c["quotes"][book])}}
                             for c in obs if c["game_id"] != gid and not c["reasons"]
-                            and all(c[k] == o[k] for k in ("sport", "season", "week", "lead_day"))
+                            and control_group(c) == control_group(o)
                             and c["wind_mph"] < threshold and book in c["quotes"]]
                 variants[name] = {"quote": copy.deepcopy(q), "controls": controls,
                                   "status": "entered" if q else "missed_no_quote"}

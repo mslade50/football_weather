@@ -63,6 +63,7 @@ from pipeline.model import clv as clv_mod
 from pipeline.model import config as model_config
 from pipeline.outputs import d1_out, json_out
 from pipeline.run_context import REPO_ROOT
+from pipeline.stadiums.roofs import roof_is_covered
 from pipeline.weather.merge import compass16, mean3, vector_mean_deg
 from utils.env import load_repo_dotenv
 from utils.numbers import finite_number as _num
@@ -405,18 +406,45 @@ def _impact(card: Mapping[str, Any], ver: str) -> Mapping[str, Any]:
     return (card.get("impact") or {}).get(ver) or {}
 
 
-def row_from_snapshots(game_id: str, snaps: Sequence[tuple[datetime, Mapping[str, Any]]]) -> Optional[GameRow]:
+def _pregame_snapshots(snaps, kickoff: Optional[datetime], audit: Optional[dict[str, int]]):
+    pre = []
+    post = 0
+    for ts, card in snaps:
+        card_kick = _dt(card.get("kickoff_utc"))
+        limits = [clock for clock in (kickoff, card_kick) if clock is not None]
+        if not limits:
+            continue
+        cutoff = min(limits)
+        consensus = card.get("consensus") or {}
+        quote_rows = [q for markets in (card.get("odds") or {}).values() for q in (markets or {}).values()
+                      if isinstance(q, Mapping)] + list(card.get("paper_quotes") or [])
+        clocks = [ts, _card_weather(card).get("fetched_at"), (card.get("fair") or {}).get("priced_at")]
+        clocks.extend(consensus.get(key) for key in ("total_open_ts", "total_open_observed_at", "spread_open_ts",
+                                                    "spread_open_observed_at"))
+        clocks.extend(q.get(key) for q in quote_rows for key in ("scraped_at", "updated_at", "source_updated_at"))
+        if any(clock is not None and clock >= cutoff for clock in map(_dt, clocks)):
+            post += 1
+        else:
+            pre.append((ensure_utc(ts), card))
+    if audit is not None:
+        audit["post_kickoff_snapshots"] = audit.get("post_kickoff_snapshots", 0) + post
+        audit["post_kickoff_only_games"] = audit.get("post_kickoff_only_games", 0) + (bool(snaps) and post == len(snaps))
+        audit["snapshots_missing_kickoff"] = audit.get("snapshots_missing_kickoff", 0) + len(snaps) - post - len(pre)
+    return sorted(pre, key=lambda item: item[0])
+
+
+def row_from_snapshots(game_id: str, snaps: Sequence[tuple[datetime, Mapping[str, Any]]], *,
+                       kickoff: Optional[datetime] = None, audit: Optional[dict[str, int]] = None) -> Optional[GameRow]:
     """Closing forecast/market from the last snapshot before kickoff; lead-N from the
     snapshot closest to 24N h (±LEAD_TOL_H); opener from the earliest snapshot."""
     if not snaps:
         return None
-    last_card = snaps[-1][1]
-    kick = _dt(last_card.get("kickoff_utc"))
-    pre = [(ts, c) for ts, c in snaps if kick is None or ts < kick]
+    kick = kickoff or _dt(max(snaps, key=lambda item: item[0])[1].get("kickoff_utc"))
+    pre = _pregame_snapshots(snaps, kick, audit)
     if not pre:
-        pre = list(snaps[:1])
+        return None
     ts_close, close = pre[-1]
-    first = snaps[0][1]
+    first = pre[0][1]
     st = close.get("stadium") or {}
     wx = _card_weather(close)
     cons = close.get("consensus") or {}
@@ -424,7 +452,7 @@ def row_from_snapshots(game_id: str, snaps: Sequence[tuple[datetime, Mapping[str
     fair = close.get("fair") or {}
     r = GameRow(
         game_id=game_id, sport=str(close.get("sport") or game_id.split(":", 1)[0]),
-        season=close.get("season"), week=close.get("week"), kickoff_utc=close.get("kickoff_utc"),
+        season=close.get("season"), week=close.get("week"), kickoff_utc=utc_iso(kick) if kick else close.get("kickoff_utc"),
         home_id=(close.get("home") or {}).get("team_id"), away_id=(close.get("away") or {}).get("team_id"),
         home_name=(close.get("home") or {}).get("name"), away_name=(close.get("away") or {}).get("name"),
         stadium_id=st.get("stadium_id"), stadium_name=st.get("name"), neutral=bool(close.get("neutral")),
@@ -440,9 +468,7 @@ def row_from_snapshots(game_id: str, snaps: Sequence[tuple[datetime, Mapping[str
         spread_close=_num(cons.get("spread_now")), ref_book=cons.get("ref_book"),
         src_forecast=f"snapshot:{utc_iso(ts_close)}",
     )
-    # The legacy forecast fallback can use a post-kickoff card when no pregame
-    # snapshot exists. That must never become a claimed pregame signal.
-    if kick is not None and ts_close < kick:
+    if not roof_is_covered(st.get("roof_type"), r.roof_state):
         signal = close.get("signal") or {}
         r.signal_label = signal.get("label") or signal.get("level")
         r.signal_level = signal.get("level")
@@ -450,7 +476,7 @@ def row_from_snapshots(game_id: str, snaps: Sequence[tuple[datetime, Mapping[str
     for n in LEADS:
         target = 24.0 * n
         best: Optional[tuple[float, Mapping[str, Any]]] = None
-        for _, c in snaps:
+        for _, c in pre:
             lead = _num(_card_weather(c).get("lead_hours"))
             if lead is None:
                 continue
@@ -822,14 +848,16 @@ def rows_from_games(games: Iterable[Mapping[str, Any]], stadiums: Iterable[Mappi
         if not gid:
             continue
         st = st_by.get(g.get("stadium_id")) or {}
+        updated, kick = _dt(g.get("updated_at")), _dt(g.get("kickoff_utc"))
+        impact = g if updated is not None and kick is not None and updated < kick else {}
         out[gid] = GameRow(
             game_id=gid, sport=str(g.get("sport") or gid.split(":", 1)[0]), season=g.get("season"), week=g.get("week"),
             kickoff_utc=g.get("kickoff_utc"), home_id=g.get("home_id"), away_id=g.get("away_id"),
             home_name=(tm_by.get(g.get("home_id")) or {}).get("name"), away_name=(tm_by.get(g.get("away_id")) or {}).get("name"),
             stadium_id=g.get("stadium_id"), stadium_name=st.get("name"), neutral=bool(g.get("neutral")),
             roof_state=g.get("roof_state"), lat=_num(st.get("lat")), lon=_num(st.get("lon")),
-            gs_fg_v1=_num(g.get("gs_fg")), away_fg_v1=_num(g.get("away_fg")),
-            gs_fg_v2=_num(g.get("gs_fg_v2")), away_fg_v2=_num(g.get("away_fg_v2")),
+            gs_fg_v1=_num(impact.get("gs_fg")), away_fg_v1=_num(impact.get("away_fg")),
+            gs_fg_v2=_num(impact.get("gs_fg_v2")), away_fg_v2=_num(impact.get("away_fg_v2")),
         )
     return out
 
@@ -840,6 +868,8 @@ def apply_closings(rows: Mapping[str, GameRow], closings: Iterable[Mapping[str, 
     by_game: dict[str, dict[tuple[str, str, str], Mapping[str, Any]]] = defaultdict(dict)
     for c in closings:
         gid = str(c.get("game_id") or "")
+        if not _pregame_odds(rows.get(gid), c):
+            continue
         by_game[gid][(str(c.get("market")), str(c.get("side")), str(c.get("book")))] = c
     n = 0
     for gid, r in rows.items():
@@ -859,13 +889,23 @@ def apply_closings(rows: Mapping[str, GameRow], closings: Iterable[Mapping[str, 
     return n
 
 
+def _pregame_odds(row: Optional[GameRow], quote: Mapping[str, Any]) -> bool:
+    kick = _dt(row.kickoff_utc) if row is not None else None
+    scraped = _dt(quote.get("scraped_at"))
+    quote_kick = _dt(quote.get("kickoff_utc"))
+    return kick is not None and scraped is not None and scraped < kick and (quote_kick is None or quote_kick == kick)
+
+
 def apply_openers(rows: Mapping[str, GameRow], odds_history: Iterable[Mapping[str, Any]], ref_books: Sequence[str] = ("pinnacle", "betonline", "betcris", "fanduel", "draftkings")) -> int:
     """Opening total / home spread = first odds_history row per (game, book) (ARCH §4.3:
     the first row IS the opener). Overrides snapshot consensus like ``apply_closings``."""
     first: dict[tuple[str, str, str, str], Mapping[str, Any]] = {}
-    for h in sorted(odds_history, key=lambda x: str(x.get("scraped_at") or "")):
+    for h in odds_history:
+        if not _pregame_odds(rows.get(str(h.get("game_id"))), h):
+            continue
         k = (str(h.get("game_id")), str(h.get("market")), str(h.get("side")), str(h.get("book")))
-        first.setdefault(k, h)
+        if k not in first or _dt(h["scraped_at"]) < _dt(first[k]["scraped_at"]):
+            first[k] = h
     n = 0
     for gid, r in rows.items():
         for book in ref_books:
@@ -880,14 +920,19 @@ def apply_openers(rows: Mapping[str, GameRow], odds_history: Iterable[Mapping[st
     return n
 
 
-def apply_final_weather(rows: Mapping[str, GameRow], weather_history: Iterable[Mapping[str, Any]]) -> int:
+def apply_final_weather(rows: Mapping[str, GameRow], weather_history: Iterable[Mapping[str, Any]],
+                        runs: Iterable[Mapping[str, Any]] = ()) -> int:
     """Fill the last pre-kick forecast from D1 when an older R2 snapshot was not mirrored."""
     latest: dict[str, tuple[datetime, Mapping[str, Any]]] = {}
+    finished = {run.get("run_id"): _dt(run.get("finished_at")) for run in runs}
     for raw in weather_history:
         gid = str(raw.get("game_id") or "")
         row = rows.get(gid)
         fetched, kickoff = _dt(raw.get("fetched_at")), _dt(row.kickoff_utc) if row is not None else None
         if row is None or fetched is None or kickoff is None or fetched >= kickoff:
+            continue
+        complete = finished.get(raw.get("run_id"))
+        if complete is not None and complete >= kickoff:
             continue
         if gid not in latest or fetched > latest[gid][0]:
             latest[gid] = (fetched, raw)
@@ -898,6 +943,8 @@ def apply_final_weather(rows: Mapping[str, GameRow], weather_history: Iterable[M
             "temp_fc": _num(raw.get("temp_f")), "wind_fc": _num(raw.get("wind_mph")),
             "gust_fc": _num(raw.get("gust_mph")), "rain_fc": _num(raw.get("precip_mm")),
             "wind_dir_fc": raw.get("wind_dir"), "lead_fc": _num(raw.get("lead_hours")),
+            "gs_fg_v1": _num(raw.get("gs_fg")), "away_fg_v1": _num(raw.get("away_fg")),
+            "gs_fg_v2": _num(raw.get("gs_fg_v2")), "away_fg_v2": _num(raw.get("away_fg_v2")),
         }
         changed = False
         for name, value in values.items():
@@ -1509,16 +1556,19 @@ def build_postmortem(rows: Sequence[GameRow], records: Iterable[Mapping[str, Any
     closing_by_key = {
         pstate.odds_key(str(c.get("game_id") or ""), str(c.get("market") or ""),
                         str(c.get("side") or ""), str(c.get("book") or "")): c
-        for c in closings
+        for c in closings if _pregame_odds(by_game.get(str(c.get("game_id") or "")), c)
     }
     bets = []
     for rec in first_play_records(records):
         gid = str(rec.get("game_id") or "")
-        if gid not in by_game:
+        row = by_game.get(gid)
+        kickoff = _dt(row.kickoff_utc) if row else None
+        sent = _dt(rec.get("first_sent_at"))
+        if kickoff is None or sent is None or sent >= kickoff:
             continue
         key = pstate.odds_key(gid, str(rec.get("market") or ""), str(rec.get("side") or ""),
                               str(rec.get("book") or ""))
-        bets.append(_postmortem_bet(rec, by_game[gid], wx, closing_by_key.get(key)))
+        bets.append(_postmortem_bet(rec, row, wx, closing_by_key.get(key)))
     bets.sort(key=lambda b: (str(b.get("kickoff_utc") or ""), str(b.get("alert_key") or "")), reverse=True)
     start = now - timedelta(days=window_days)
     latest = [b for b in bets if (kick := _dt(b.get("kickoff_utc"))) is not None and start < kick <= now]
@@ -1596,17 +1646,20 @@ def build_rows(
     sport: Optional[str] = None,
     season: Optional[int] = None,
     now: Optional[datetime] = None,
+    audit: Optional[dict[str, int]] = None,
 ) -> list[GameRow]:
     """Per-game rows from snapshots ⊕ D1 (snapshot fields fill what D1 lacks; D1
     closings override consensus). Only games that have kicked off by ``now``."""
     now = ensure_utc(now or now_utc())
     d1 = d1 or D1Data()
     rows = rows_from_games(d1.games, d1.stadiums, d1.teams)
+    if audit is not None:
+        audit.update(post_kickoff_snapshots=0, post_kickoff_only_games=0, snapshots_missing_kickoff=0)
     for gid, snaps in (snapshots or {}).items():
-        sr = row_from_snapshots(gid, snaps)
+        cur = rows.get(gid)
+        sr = row_from_snapshots(gid, snaps, kickoff=_dt(cur.kickoff_utc) if cur else None, audit=audit)
         if sr is None:
             continue
-        cur = rows.get(gid)
         if cur is None:
             rows[gid] = sr
             continue
@@ -1616,7 +1669,7 @@ def build_rows(
     closings: list[Mapping[str, Any]] = list(d1.closings)
     if closings_state:
         closings += clv_mod.closing_rows(closings_state)
-    apply_final_weather(rows, d1.weather_history)
+    apply_final_weather(rows, d1.weather_history, d1.runs)
     apply_openers(rows, d1.odds_history)
     apply_closings(rows, closings)
     out = []
@@ -1735,8 +1788,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         new_closing_rows = res_clv.new_rows
         print(f"  clv: froze {len(res_clv.frozen)} keys ({len(res_clv.new)} new), settled {len(res_clv.settled)} alerts")
 
-    rows = build_rows(snapshots=snaps, d1=d1, closings_state=closings_state, sport=args.sport, season=args.season, now=now)
-    sources: dict[str, Any] = {"snapshots": len(snaps), "d1_games": len(d1.games), "network": not args.no_network}
+    audit: dict[str, int] = {}
+    rows = build_rows(snapshots=snaps, d1=d1, closings_state=closings_state, sport=args.sport, season=args.season,
+                      now=now, audit=audit)
+    print(f"  snapshot timing exclusions: {audit}")
+    sources: dict[str, Any] = {"snapshots": len(snaps), "d1_games": len(d1.games), "network": not args.no_network,
+                               "snapshot_timing_exclusions": audit}
     if rows and not args.no_network:
         network_started = time.monotonic()
         deadline = network_started + max(0.0, args.network_budget_seconds)

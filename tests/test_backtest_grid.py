@@ -236,9 +236,9 @@ def test_postmortem_joins_exact_same_book_closing_when_alert_row_is_unsettled():
            "first_line": 48.5, "first_odds": -110, "first_edge": 2.5}
     closings = [
         {"game_id": row.game_id, "market": "total", "side": "under", "book": "fanduel",
-         "line": 45.0, "odds": -105},
+         "line": 45.0, "odds": -105, "scraped_at": (KICK - timedelta(minutes=30)).isoformat()},
         {"game_id": row.game_id, "market": "total", "side": "under", "book": "betonline",
-         "line": 47.0, "odds": -115},
+         "line": 47.0, "odds": -115, "scraped_at": (KICK - timedelta(minutes=30)).isoformat()},
     ]
     # A later alert for a different book is the same recommendation, not a second bet.
     repeat = {**rec, "alert_key": "edge|two", "book": "fanduel",
@@ -359,8 +359,34 @@ def test_recorded_signal_uses_last_pregame_card_and_unknown_is_not_no():
     row = bt.row_from_snapshots("cfb:2026:5:a@b", snaps)
     assert row.signal_label == "No"
     assert row.signal_at == "2026-10-03T18:30:00Z"
-    assert bt.row_from_snapshots("cfb:2026:5:a@b", snaps[-1:]).signal_label is None
+    audit = {}
+    assert bt.row_from_snapshots("cfb:2026:5:a@b", snaps[-1:], audit=audit) is None
+    assert audit == {"post_kickoff_snapshots": 1, "post_kickoff_only_games": 1, "snapshots_missing_kickoff": 0}
     assert bt.row_from_snapshots("cfb:2026:5:a@b", _snaps()).signal_label is None
+
+
+def test_snapshot_clocks_and_d1_fallback_reject_post_kickoff_observations():
+    gid = "cfb:2026:5:a@b"
+    pre, post = _snaps()[0], _snaps()[-1]
+    post[1]["weather"]["lead_hours"] = 24
+    assert bt.row_from_snapshots(gid, [pre, post]).wind_lead1 is None
+    late_weather = {**pre[1], "weather": {"fetched_at": post[0].isoformat()}}
+    late_odds = {**pre[1], "odds": {"fanduel": {"total": {"updated_at": KICK.isoformat()}}}}
+    assert bt.row_from_snapshots(gid, [(pre[0], late_weather), (pre[0], late_odds)]) is None
+    assert bt.row_from_snapshots(gid, [(pre[0], {**pre[1], "kickoff_utc": None})]) is None
+
+    quote = {"game_id": gid, "book": "fanduel", "market": "total", "side": "under", "line": 60,
+             "scraped_at": KICK.isoformat()}
+    inputs = bt.D1Data(
+        games=[{"game_id": gid, "kickoff_utc": KICK.isoformat(), "updated_at": post[0].isoformat(), "gs_fg": -9}],
+        odds_history=[quote], closings=[quote],
+        weather_history=[{"game_id": gid, "wind_mph": 40, "fetched_at": pre[0].isoformat(), "run_id": "late"}],
+        runs=[{"run_id": "late", "finished_at": post[0].isoformat()}],
+    )
+    audit = {}
+    [row] = bt.build_rows(d1=inputs, snapshots={gid: [post]}, now=post[0], audit=audit)
+    assert row.wind_fc is row.gs_fg_v1 is row.total_open is row.total_close is None
+    assert audit["post_kickoff_only_games"] == 1
 
 
 def test_mirror_keeps_older_closing_snapshots_even_when_recent_budget_is_full():
@@ -479,12 +505,15 @@ def test_snapshot_keys_without_kickoffs_still_request_one_object():
 
 def test_build_rows_merges_d1_and_snapshots_and_filters_by_kickoff():
     d1 = bt.D1Data(games=[{"game_id": "cfb:2026:5:a@b", "sport": "cfb", "season": 2026, "week": 5, "kickoff_utc": "2026-10-03T19:30:00Z",
-                           "home_id": "b", "away_id": "a", "stadium_id": "s1", "gs_fg": -2.5},
+                           "home_id": "b", "away_id": "a", "stadium_id": "s1", "gs_fg": -2.5,
+                           "updated_at": "2026-10-03T19:00:00Z"},
                           {"game_id": "cfb:2026:6:c@d", "sport": "cfb", "season": 2026, "week": 6, "kickoff_utc": "2026-10-10T19:30:00Z",
                            "home_id": "d", "away_id": "c", "stadium_id": "s1"}],
                    stadiums=[{"stadium_id": "s1", "name": "S One", "lat": 40.0, "lon": -83.0}],
-                   closings=[{"game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "total", "side": "over", "line": 47.5},
-                             {"game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "spread", "side": "home", "line": -7.5}],
+                   closings=[{"game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "total", "side": "over", "line": 47.5,
+                              "scraped_at": "2026-10-03T19:00:00Z"},
+                             {"game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "spread", "side": "home", "line": -7.5,
+                              "scraped_at": "2026-10-03T19:00:00Z"}],
                    odds_history=[{"scraped_at": "2026-09-30T00:00:00Z", "game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "total", "side": "over", "line": 51.0},
                                  {"scraped_at": "2026-09-29T00:00:00Z", "game_id": "cfb:2026:5:a@b", "book": "betonline", "market": "total", "side": "over", "line": 52.0}])
     rows = bt.build_rows(snapshots={"cfb:2026:5:a@b": _snaps()}, d1=d1, now=KICK + timedelta(hours=5))

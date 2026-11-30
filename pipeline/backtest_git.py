@@ -43,11 +43,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from pipeline.backtest import _window, window_stats
-from pipeline.model import config as C
 from pipeline.model.impact import compute_impact_v1
 from pipeline.model.signals import NO, cfb_signal, nfl_signal
 from pipeline.odds.teams import normalize_team
 from pipeline.schedule.cfb import cfb_week
+from pipeline.stadiums.roofs import roof_is_covered
 
 REPO = Path(__file__).resolve().parents[1]
 ET = ZoneInfo("America/New_York")
@@ -252,28 +252,38 @@ def attach_schedule(snaps: pd.DataFrame, sched: pd.DataFrame, tol_h: float = 36.
             unresolved.add(str(r["Game"]))
             continue
         out_rows.append({**r, "season": m["season"], "week": m["week"], "kickoff": m["kickoff"],
-                         "home_id": m["home_id"], "away_id": m["away_id"],
+                         "home_id": m["home_id"], "away_id": m["away_id"], "roof": m.get("roof"),
+                         "venue_key": m.get("venue_key"),
                          "game_id": f"{sport}:{m['season']}:{m['week']}:{m['away_id']}@{m['home_id']}"})
     return pd.DataFrame(out_rows), sorted(unresolved)
 
 
 # ---------------------------------------------------------------- model replay + tiers
-def replay(snaps: pd.DataFrame, home_elev: Mapping[str, float] | None = None) -> pd.DataFrame:
+def replay(snaps: pd.DataFrame, home_elev: Mapping[str, float] | None = None,
+           venue_roofs: Mapping[Any, str] | None = None) -> pd.DataFrame:
     """Lead hours, recomputed v1 gs/away (percent) and the legacy signal tier per snapshot."""
     if snaps.empty:
         return snaps
     s = snaps.copy()
     s["lead_h"] = [(k - r).total_seconds() / 3600 for k, r in zip(s.kickoff, s.run_ts, strict=True)]
-    s = s[s.lead_h >= MIN_LEAD_H].copy()
+    published = pd.to_datetime(s.commit_date, utc=True, errors="coerce", format="mixed")
+    post_kick = (s.lead_h <= 0) | (published >= s.kickoff)
+    s = s[(s.lead_h >= MIN_LEAD_H) & (published < s.kickoff)].copy()
     elev = home_elev or {}
     gs, aw, tiers = [], [], []
     for r in s.to_dict("records"):
         run_et = r["run_ts"].astimezone(ET)
+        roof = r.get("roof")
+        covered = roof_is_covered((venue_roofs or {}).get(r.get("venue_key")), roof if isinstance(roof, str) else None)
         imp = compute_impact_v1(r["sport"], run_et.month, _number_allow_bool_and_infinity(r["temp_fg"]), _number_allow_bool_and_infinity(r["wind_fg"]), _number_allow_bool_and_infinity(r["rain_fg"]),
                                 _number_allow_bool_and_infinity(r["travel_alt"]), _number_allow_bool_and_infinity(r["away_temp"]), _number_allow_bool_and_infinity(r["home_temp"]),
+                                roof_state="closed" if covered else None,
                                 home_elev_m=elev.get(r["home_id"]), era_date=run_et.date().isoformat())
         gs.append(imp.gs_fg_pct)
         aw.append(imp.away_fg_pct)
+        if covered:
+            tiers.append(NO)
+            continue
         if r["sport"] == "nfl":
             sig = nfl_signal(_number_allow_bool_and_infinity(r["wind_fg"]), _number_allow_bool_and_infinity(r["temp_fg"]), _number_allow_bool_and_infinity(r["rain_fg"]))
         else:  # archive opener is FanDuel-only: a labelled proxy for the consensus opener
@@ -283,6 +293,8 @@ def replay(snaps: pd.DataFrame, home_elev: Mapping[str, float] | None = None) ->
     s["gs_fg"] = gs
     s["away_fg"] = aw
     s["tier"] = tiers
+    s.attrs["post_kickoff_snapshots"] = int(post_kick.sum())
+    s.attrs["post_kickoff_only_games"] = len(set(snaps.loc[post_kick, "game_id"]) - set(snaps.loc[~post_kick, "game_id"]))
     return s.sort_values(["game_id", "run_ts"]).reset_index(drop=True)
 
 
@@ -419,11 +431,6 @@ def _http_json(url: str) -> Any:
     raise RuntimeError(f"giving up on {url}")
 
 
-def _covered(venue_roof: Optional[str], game_roof: Optional[str]) -> bool:
-    """No outdoor weather for fixed domes or a game played with the roof closed (schedule roof state)."""
-    return (venue_roof or "").lower() == "dome" or (game_roof or "").lower() in C.CLOSED_ROOF_STATES
-
-
 def attach_actuals(games: pd.DataFrame, coords: Mapping[Any, tuple[float, float, str]], cache_dir: Path, *,
                    network: bool = True, get: Callable[[str], Any] = _http_json, pause_s: float = 0.4) -> pd.DataFrame:
     """ERA5 kickoff-window weather per game. The raw hourly payload is cached verbatim under
@@ -436,7 +443,7 @@ def attach_actuals(games: pd.DataFrame, coords: Mapping[Any, tuple[float, float,
         roof = r.get("roof") if isinstance(r.get("roof"), str) else None
         rec: dict[str, Any] = {"game_id": r["game_id"], "venue_roof": c[2] if c else None,
                                **dict.fromkeys(("wind_act", "gust_act", "temp_act", "rain_act_mm", "dir_act"))}
-        if c and not _covered(c[2], roof):
+        if c and not roof_is_covered(c[2], roof):
             path = cdir / f"{r['game_id'].replace(':', '_').replace('@', '-')}.json"
             payload = json.loads(path.read_text()) if path.exists() else None
             if payload is None and network:
@@ -507,9 +514,12 @@ def run(sport: str, seasons: list[int], cache_dir: Path, *, refresh_git: bool = 
     teams = pd.read_csv(REPO / "data" / "teams.csv")
     elev_by_stadium = dict(zip(stad.stadium_id, stad.elevation_m, strict=True))
     home_elev = {t: elev_by_stadium.get(s) for t, s in zip(teams.team_id, teams.home_stadium_id, strict=True)}
-    rep = replay(matched, home_elev if sport == "cfb" else None)
-    games = attach_results(summarize_games(rep), sched)
-    games = attach_actuals(games, venue_coords(sport, stad, venues), cache_dir, network=network)
+    coords = venue_coords(sport, stad, venues)
+    rep = replay(matched, home_elev if sport == "cfb" else None, {key: v[2] for key, v in coords.items()})
+    games = summarize_games(rep) if not rep.empty else pd.DataFrame()
+    if not games.empty:
+        games = attach_results(games, sched)
+        games = attach_actuals(games, coords, cache_dir, network=network)
     cache_dir.mkdir(parents=True, exist_ok=True)
     rep.to_parquet(cache_dir / f"hist_snapshots_{sport}.parquet", index=False)
     games.to_parquet(cache_dir / f"hist_games_{sport}.parquet", index=False)
@@ -517,7 +527,8 @@ def run(sport: str, seasons: list[int], cache_dir: Path, *, refresh_git: bool = 
     unresolved_main = [u for u in unresolved if u not in other]
     n_arch = snaps.loc[snaps.sheet != "Other", "Game"].nunique() if not snaps.empty else 0
     return {"sport": sport, "seasons": seasons, "n_snapshot_rows": len(rep), "n_games": len(games),
-            "n_graded": int(games.close_result.notna().sum()), "n_alerts": int(games.alert.sum()),
+            "n_graded": int(games.close_result.notna().sum()) if not games.empty else 0,
+            "n_alerts": int(games.alert.sum()) if not games.empty else 0, **rep.attrs,
             "unresolved": unresolved_main, "unresolved_share": round(len(unresolved_main) / max(n_arch, 1), 4),
             "other_sheet_unmatched": len(set(unresolved) & other),
             "model_match_rate": round(float(((rep.gs_fg - rep.gs_fg_archived).abs() <= MATCH_TOL).mean()), 4) if len(rep) else None}
