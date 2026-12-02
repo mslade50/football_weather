@@ -41,37 +41,15 @@ BOARD_ADMIN_USERNAME = "mslade"
 GH_REPO = "mslade50/football_weather"
 GH_WORKFLOW = "pipeline.yml"
 GH_REF = "main"
-# Football Telegram is retired. Opt in only for an explicit rollback; no secrets
-# or collection/heartbeat schedules are removed.
+# Ignore any straggling cron invocations while Cloudflare clears the triggers.
+FOOTBALL_COLLECTION_PAUSED = "1"
+# Football Telegram is retired. Opt in only for an explicit rollback.
 FOOTBALL_TELEGRAM_ENABLED = "0"
 # Worker dispatch failures stay in logs unless this opt-in is exactly 1.
 # They do not consult FOOTBALL_TELEGRAM_ENABLED. Leave FOOTBALL_FAILURE_ALERTS
 # unset (on); set it to "0" only to silence those health pages.
 TELEGRAM_SYSTEM_ALERTS = "0"
 
-# ── Cron Triggers ─────────────────────────────────────────────────────────────
-# FREE PLAN (current): the account has at most 2 free cron triggers left, so the
-# FULL scrape schedule lives in .github/workflows/pipeline.yml `schedule:` and
-# Cloudflare only provides (a) a liveness heartbeat and (b) one reliable mid-day
-# dispatch (GitHub's own schedule is frequently late/dropped). scheduled() in
-# index.js maps event.cron -> {sport, scope} via CRON_PLAN and trims by ET
-# month/DOW/hour (Intl America/New_York, so DST is handled). Trimmed fires
-# still write board/cf_heartbeat.json and cost zero GitHub minutes.
-#
-# DAY-OF-WEEK IS QUARTZ-STYLE: 1=Sun, 2=Mon ... 7=Sat (NOT 0=Sun / ISO). Verified
-# empirically on the golf board 2026-07-19 — see golf_scraping wrangler.toml.
-#
-# Additional dedicated hourly triggers require Workers Paid AND new CRON_PLAN
-# handlers plus matching entries here; see SETUP.md. Only these two are handled.
+# An explicit empty list removes deployed cron triggers.
 [triggers]
-crons = [
-  # Heartbeat every 30 min; pipeline.build alerts when board/cf_heartbeat.json
-  # goes >20h stale (the only signal that CF crons died). The :00 ticks ALSO
-  # dispatch pipeline.yml hourly inside the game-day windows (shouldDispatch)
-  # and on odd ET hours 7 AM–11 PM all week (refreshSlotPlan). A :30 tick
-  # dispatches only to catch up a missed slot. No extra trigger is needed.
-  "*/30 * * * *",
-  # Mid-day dispatch: 17:15 UTC = 13:15 EDT / 12:15 EST. sport=all scope=full
-  # in season (Aug-Feb, NFL-only in Feb); trimmed to nothing off-season.
-  "15 17 * * *",
-]
+crons = []

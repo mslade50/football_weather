@@ -356,14 +356,20 @@ test("heartbeat cron dispatches via shouldDispatch only; mid-day cron dispatches
   assert.equal(resolveCron("unknown cron", new Date()), null);
 });
 
-test("every wrangler.toml cron has a CRON_PLAN entry", async () => {
+test("wrangler.toml removes all deployed crons while collection is paused", async () => {
   const fs = await import("node:fs");
   const toml = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  const block = toml.slice(toml.indexOf("crons = ["), toml.indexOf("]", toml.indexOf("crons = [")));
-  const crons = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(crons.length, 2, "free plan: exactly 2 cron triggers");
-  for (const c of crons) assert.ok(c in CRON_PLAN, `missing CRON_PLAN entry for ${c}`);
-  assert.deepEqual(Object.keys(CRON_PLAN).sort(), crons.sort());
+  assert.match(toml, /^FOOTBALL_COLLECTION_PAUSED\s*=\s*"1"\s*$/m);
+  assert.match(toml, /^\[triggers\]\s*\ncrons\s*=\s*\[\s*\]\s*$/m);
+});
+
+test("paused collection ignores a pending cron before any storage or dispatch calls", async () => {
+  const env = {
+    FOOTBALL_COLLECTION_PAUSED: "1",
+    get ODDS() { assert.fail("paused cron accessed storage"); },
+    get GH_DISPATCH_TOKEN() { assert.fail("paused cron attempted a dispatch"); },
+  };
+  await handleScheduled({ cron: HEARTBEAT_CRON }, env);
 });
 
 test("Quartz DOW: cron strings use 1=Sun..7=Sat and never 0", () => {

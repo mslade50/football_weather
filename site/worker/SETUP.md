@@ -123,15 +123,19 @@ gh secret set SMTP_FROM
 
 R2 S3 endpoint for boto3: `https://ba4875f01f2bc46dd48e1e26d2ec9080.r2.cloudflarestorage.com`.
 
-## 6. Continuous deploy
+## 6. Manual deploy
 
-`.github/workflows/deploy.yml` runs on every push to `main` touching `site/**`:
-worker unit tests → `wrangler d1 migrations apply football-odds --remote` →
-`cloudflare/wrangler-action@v3` deploy. New migrations go in
+`.github/workflows/deploy.yml` runs only on manual dispatch and applies remote
+D1 migrations before deploying. For a Worker-only change, run `npm test` and
+`npx wrangler deploy` from this directory. New migrations go in
 `site/worker/migrations/NNNN_name.sql` (wrangler tracks applied files in the
 `d1_migrations` table; never edit an applied file).
 
-## 7. Scheduling (free plan: 2 cron triggers)
+## 7. Scheduling
+
+Automatic collection is paused. The production Worker has `crons = []` and
+`FOOTBALL_COLLECTION_PAUSED = "1"`. GitHub collection, backtest and calibration
+run on manual dispatch. The table below documents the former cadence.
 
 `wrangler.toml` `[triggers] crons`:
 

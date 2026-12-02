@@ -3,7 +3,7 @@ name: calibrate
 # Phase 6: refit the v2 impact coefficients (data/calibration.json) against closing
 # lines and open a PR — never a commit to main, never a change to v1.
 #
-#   * Monthly (1st, 09:17 ET-ish) + manual dispatch. Runs AFTER the Tuesday backtest
+#   * Dispatch manually after a backtest
 #     so backtest/games.parquet (per-game forecast + opening/closing lines) and
 #     board/backtest.json (CLV by model -> promotion verdict) are fresh in R2.
 #   * `python -m pipeline.calibrate` refuses to refit on < 4 weeks of data (exit 2 ->
@@ -18,8 +18,6 @@ name: calibrate
 # TELEGRAM_CHAT_ID. GITHUB_TOKEN needs contents + pull-requests write for the PR.
 
 on:
-  schedule:
-    - cron: '17 13 1 * *'    # monthly, 1st, 09:17 EDT / 08:17 EST
   workflow_dispatch:
     inputs:
       force:

@@ -596,6 +596,7 @@ async function handleFetchInner(request, env) {
 }
 
 export async function handleScheduled(event, env) {
+  if (env.FOOTBALL_COLLECTION_PAUSED === "1") return;
   const fired = new Date(event.scheduledTime || Date.now());
   // Heartbeat FIRST, before any trim/token/dispatch check: pipeline.build reads
   // this from R2 and alerts when it goes >20h stale — the only signal that the

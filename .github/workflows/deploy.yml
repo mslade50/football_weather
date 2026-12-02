@@ -5,23 +5,14 @@ name: deploy
 # does not exist yet. Adapted from golf_scraping/.github/workflows/board.yml
 # (deploy job). Pipeline data refreshes live in pipeline.yml.
 #
-# The game-window climate JSON is bundled into the Worker. A refresh pull
-# request that changes only that file must match a path below, or merging it
-# would leave the site on the previous file. Reverting that commit changes the
-# same path, so the revert deploys the restored JSON. The frozen W-L history
-# files are not listed: this workflow does not republish them on their own.
+# Deployments require manual dispatch. The game-window climate JSON is
+# bundled into the Worker and picks up new values on the next deploy.
 #
 # Requires GitHub secrets: CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, Workers
 # R2 Storage: Edit, D1: Edit), CF_ACCOUNT_ID. Optional: TELEGRAM_BOT_TOKEN,
 # TELEGRAM_CHAT_ID for the failure ping.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - '.github/workflows/deploy.yml'
-      - 'data/raw/stadium_game_climate.json'
   workflow_dispatch:
 
 permissions:

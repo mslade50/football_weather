@@ -2,7 +2,7 @@ name: backtest
 
 # Weekly bet post-mortem + season backtest (ARCH §9.3, PLAN Phase 6).
 #
-#   * Sunday 08:17/09:17 ET for CFB and Tuesday 08:17/09:17 ET for NFL (13:17 UTC): fetch the
+#   * On manual dispatch, fetch the
 #     state files pipeline.backtest reads from R2 board/ (alerts, closings, history,
 #     wx_history, openers), pull the D1 tables it joins as {table}.json
 #     (`d1 execute --json`, paged when a result exceeds D1's 50 MB query limit), mirror the
@@ -25,9 +25,6 @@ name: backtest
 # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID; optional CFBD_API_KEY (scores), TELEGRAM_CHAT_ID_NFL/CFB.
 
 on:
-  schedule:
-    - cron: '17 13 * * 0'    # Sun 09:17 EDT / 08:17 EST — CFB after Saturday slate
-    - cron: '17 13 * * 2'    # Tue 09:17 EDT / 08:17 EST — post-mortem after MNF
   workflow_dispatch:
     inputs:
       digest:
@@ -61,10 +58,10 @@ env:
   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
   CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
   DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-  # Request digest on schedule/dispatch; delivery also needs the master opt-in.
-  SEND_DIGEST: ${{ github.event_name == 'schedule' || inputs.digest == true }}
+  # Delivery also needs the master opt-in.
+  SEND_DIGEST: ${{ inputs.digest == true }}
   FOOTBALL_TELEGRAM_ENABLED: ${{ vars.FOOTBALL_TELEGRAM_ENABLED || '0' }}
-  DIGEST_SPORT: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 13 * * 0' && 'cfb') || (github.event_name == 'schedule' && 'nfl') || inputs.digest_sport || 'all' }}
+  DIGEST_SPORT: ${{ inputs.digest_sport || 'all' }}
   # State uses --group backtest; D1 exports follow pipeline.backtest.D1_TABLES.
   D1_TABLES: games odds_history closings alerts stadiums teams weather_history runs
   # newest snapshot objects mirrored per run (parallel wrangler r2 object get)
