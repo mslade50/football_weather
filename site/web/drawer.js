@@ -20,17 +20,24 @@ function setupDrawer() {
     if (!button) return;
     button.disabled = true;
     await loadStadiumHistory(true);
-    if (['table', 'map', 'signals'].includes(STATE.view)) render();
     const host = document.getElementById('drawer-stadium-history');
     if (host && DRAWER.game) host.innerHTML = stadiumHistoryDetails(DRAWER.game);
   });
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
+  const body = document.getElementById("drawer-body");
+  new ResizeObserver(() => {
+    for (const plot of [DRAWER.plot, ...DRAWER.wxPlots]) {
+      const width = plot?.root.parentElement?.clientWidth;
+      if (width && width !== plot.width) plot.setSize({width, height: plot.height});
+    }
+  }).observe(body);
   document.addEventListener("keydown", (e) => {
     const drawer = document.getElementById("drawer");
     if (drawer.hidden) return;
     if (e.key === "Escape") closeDrawer();
     if (e.key === "Tab") {
-      const nodes = [...drawer.querySelectorAll('button:not(:disabled), a[href], input, select, [tabindex="0"]')];
+      const nodes = [...drawer.querySelectorAll('button:not(:disabled), a[href], input, select, summary, [tabindex="0"]')]
+        .filter(node => node.getClientRects().length);
       const first = nodes[0], last = nodes[nodes.length - 1];
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
@@ -69,7 +76,7 @@ function uncertaintyLabel(wx) {
 }
 
 function crossHeadText(g) {
-  const wx = g.weather || {}, st = g.stadium || {}, proc = g.process || {};
+  const proc = g.process || {};
   const cross = isNum(proc.cross_mph) ? proc.cross_mph : null;
   const head = isNum(proc.head_mph) ? proc.head_mph : null;
   const factor = isNum(proc.crosswind_factor) ? proc.crosswind_factor : null;
@@ -77,12 +84,12 @@ function crossHeadText(g) {
   return `${fmtNum(cross, 1)} / ${fmtNum(head, 1)} mph${isNum(factor) ? ` · |sin| ${fmtNum(factor, 2)}` : ""}`;
 }
 function signalForecastText(g) {
-  const wx = g.weather || {};
-  if (!wx.signal_source) return "Stitched forecast (v1 inputs)";
-  const bits = [esc(wx.signal_source)];
-  if (isNum(wx.signal_wind_mph)) bits.push(`${fmtNum(wx.signal_wind_mph, 1)} mph`);
-  if (isNum(wx.signal_temp_f)) bits.push(`${fmtNum(wx.signal_temp_f, 0)}°F`);
-  if (isNum(wx.signal_rain_mm)) bits.push(`${fmtNum(wx.signal_rain_mm, 1)} mm`);
+  const process = publishedDecision(g);
+  if (!process) return "Refresh pending";
+  const bits = [esc(process.forecast_source || "Source unavailable")];
+  if (isNum(process.wind_mph)) bits.push(`${fmtNum(process.wind_mph, 1)} mph`);
+  if (isNum(process.temp_f)) bits.push(`${fmtNum(process.temp_f, 0)}°F`);
+  if (isNum(process.rain_mm)) bits.push(`${fmtNum(process.rain_mm, 1)} mm`);
   return bits.join(" · ");
 }
 function modelWindowHtml(wx) {
@@ -90,9 +97,11 @@ function modelWindowHtml(wx) {
   if (!rows.length) return "Per-model window not on this card";
   return rows.map(m => `${esc(m.label || m.id)}: ${fmtNum(m.wind_mph, 1)} mph · ${fmtNum(m.temp_f, 0)}°F · ${fmtNum(m.rain_mm, 1)} mm`).join("<br>");
 }
-function ecmwfApartText(wx) {
-  if (!wx.ecmwf_apart) return "ECMWF is not standing apart";
-  const fields = (wx.ecmwf_apart_fields || []).join(", ");
+function ecmwfApartText(g) {
+  const process = publishedDecision(g);
+  if (!process) return "Refresh pending";
+  if (!process.ecmwf_apart) return "No ECMWF disagreement flagged";
+  const fields = (process.ecmwf_apart_fields || []).join(", ");
   return `ECMWF stands apart${fields ? ` (${esc(fields)})` : ""} — shown, not a hard gate`;
 }
 function tempGateText(g) {
@@ -152,7 +161,7 @@ function weatherTable(g) {
     ["Cross / Head", crossHeadText(g)],
     ["Signal forecast", signalForecastText(g)],
     ["Models", modelWindowHtml(wx)],
-    ["ECMWF vs others", ecmwfApartText(wx)],
+    ["ECMWF vs others", ecmwfApartText(g)],
     ["Under prob vs opener", underMoveText(g)],
     ["Home_t", fmtNum(g.home_temp, 0)],
     ["Away_t", fmtNum(g.away_temp, 0)],
@@ -302,12 +311,13 @@ function oddsTable(g) {
         + `<td title="${esc(totalBaselineLabel(g, c, true))}">${fmtTotal(c.total_open)}</td><td>${fmtTotal(c.total_now)} <span class="sub">${marketCoverage(g, "total")} total books</span>${moveTag(c.total_open, c.total_now)}</td><td></td></tr>`;
     }
     const o = g.odds[bk] || {}, s = o.spread || {}, t = o.total || {};
-    const es = edgeAt(g, bk, "spread"), et = edgeAt(g, bk, "total");
-    return `<tr><td>${esc(bookLabel(bk))}</td>`
+    const es = edgeAt(g, bk, "spread"), et = edgeAt(g, bk, "total"), observed = t.last_observed;
+    return `<tr><td>${esc(bookLabel(bk))}${bk === "betcris" ? '<span class="sub">Reference only</span>' : ""}</td>`
       + `<td>${fmtLine(s.open_line)} <span class="sub">${fmtOdds(s.open_odds)}</span></td>`
       + `<td>${fmtLine(s.home_line)} <span class="sub">${fmtOdds(s.home_odds)}/${fmtOdds(s.away_odds)}</span>${moveTag(s.open_line, s.home_line)}${oddsSourceClock(s)}</td>`
       + `<td>${fmtTotal(t.open_line)} <span class="sub">u${fmtOdds(t.open_under)}</span><span class="sub">${esc(totalBaselineLabel(g, t))}${t.open_ts ? ` · ${esc(fmtShortET(t.open_ts))}` : ""}</span></td>`
-      + `<td>${fmtTotal(t.line)} <span class="sub">o${fmtOdds(t.over)}/u${fmtOdds(t.under)}</span>${moveTag(t.open_line, t.line)}${oddsSourceClock(t)}</td>`
+      + `<td>${fmtTotal(t.line)} <span class="sub">o${fmtOdds(t.over)}/u${fmtOdds(t.under)}</span>${moveTag(t.open_line, t.line)}${oddsSourceClock(t)}`
+      + `${!isNum(t.line) && isNum(observed?.line) ? `<span class="sub">Last observed: U ${fmtTotal(observed.line)} ${fmtOdds(observed.under)} · ${esc(observed.status || "reference only")}</span>${oddsSourceClock(observed)}` : ""}</td>`
       + `<td ${pricingStatusAttrs(g)}>${tierChip(es)}${tierChip(et)}</td></tr>`;
   }).join("");
   const fairRow = `<tr ${pricingStatusAttrs(g)}><td class="fair">Fair${pricingAge(g) ? `<span class="sub">${esc(pricingAge(g))}</span>` : ""}</td><td></td><td class="fair">${fmtLine(f.my_spread)}${isNum(f.fair_spread_v2) ? ` <span class="sub">v2 ${fmtLine(f.fair_spread_v2)}</span>` : ""}</td>`
@@ -334,7 +344,7 @@ function gameInfoTable(g) {
     ["Weakest Wind", esc(st.weakest_wind_effect || "—")],
     ["Roof", `${esc(st.roof_type || "—")}${st.roof_state ? ` · ${esc(st.roof_state)}` : ""}`],
     ["Elevation", isNum(st.elevation_m) ? `${Math.round(Number(st.elevation_m))} m${isNum(g.travel_alt) ? ` · travel Δ ${Math.round(Number(g.travel_alt))} m` : ""}` : "—"],
-    ["Game Location", `${esc(st.name || "Unknown venue")} ${coordinateControl(g)}`],
+    ["Game Location", esc(st.name || "Unknown venue")],
     ["Venue provenance", esc(g.venue_provenance?.resolution || "Resolution not supplied")],
     ["Discovery", discoveryHtml(g)],
     ["Status", `${esc(g.status || "scheduled")}${g.neutral ? " · neutral" : ""}`],
@@ -356,13 +366,13 @@ function hourlyStrip(g) {
   const line = (k, f) => `<tr><td>${esc(k)}</td>${h.map((p) => `<td>${f(p)}</td>`).join("")}</tr>`;
   return `<h3>Hourly · ET (kickoff −1h … +4h)${hasBand ? ' <span class="sub">band = ensemble P10–P90</span>' : ""}</h3>`
     + `<div class="chart" id="hourly-chart"></div><span class="chart-note" id="hourly-note"></span>`
-    + `<div style="overflow:auto"><table class="kv">${head}`
+    + `<table class="kv hourly-values">${head}`
     + line("Temp", (p) => fmtNum(p.temp, 0))
     + line("Wind", (p) => `${fmtNum(p.wind, 0)}${isNum(p.p10) && isNum(p.p90) ? ` <span class="sub">${fmtNum(p.p10, 0)}–${fmtNum(p.p90, 0)}</span>` : ""}`)
     + line("Gust", (p) => fmtNum(p.gust, 0))
     + line("Dir", (p) => (isNum(p.dir) ? `${Math.round(Number(p.dir))}°` : "—"))
     + line("Precip", (p) => `${fmtNum(p.precip, 1)}${isNum(p.pop) ? ` <span class="sub">${Math.round(Number(p.pop) * (p.pop <= 1 ? 100 : 1))}%</span>` : ""}`)
-    + `</table></div>`;
+    + `</table>`;
 }
 const AXIS_STYLE = { stroke: "#8b949e", grid: { stroke: "#242c38" } };
 const num = (v) => (isNum(v) ? Number(v) : null);
@@ -397,7 +407,7 @@ function renderHourlyChart(g) {
   const kickoff = parseTs(g.kickoff_utc);
   const kx = kickoff ? kickoff.getTime() / 1000 : null;
   const plot = new uPlot({
-    width: Math.max(320, host.clientWidth || 640), height: 160, series, bands,
+    width: host.clientWidth, height: 160, series, bands,
     scales: { x: { time: true }, y: { range: (u, min, max) => [0, Math.max(10, Math.ceil((max || 0) / 5) * 5 + 2)] }, f: {} },
     axes: [
       { ...AXIS_STYLE, values: (u, vals) => vals.map((v) => fmtET(v * 1000, { tz: false, fmt: { month: undefined, day: undefined } })) },
@@ -486,7 +496,7 @@ async function renderDriftChart(g) {
     series.push({ label: "gs %", stroke: "#c9a227", width: 1, dash: [3, 3], scale: "pct", value: (u, v) => (v == null ? "—" : `${v.toFixed(1)}%`) });
   }
   const plot = new uPlot({
-    width: Math.max(320, host.clientWidth || 640), height: 110, series, bands,
+    width: host.clientWidth, height: 110, series, bands,
     scales: { x: { time: true }, y: { range: (u, min, max) => [0, Math.max(10, Math.ceil((max || 0) / 5) * 5 + 2)] }, f: {}, pct: {} },
     axes: [
       { ...AXIS_STYLE, values: (u, vals) => vals.map((v) => fmtShortET(v * 1000)) },
@@ -579,7 +589,8 @@ function refreshDrawerQuotes() {
   if (document.getElementById("drawer").hidden) DRAWER.returnFocus = document.activeElement;
   DRAWER.game = g;
   renderDrawerTitle(g);
-  for (const [id, html] of [["drawer-weather", weatherTable(g)], ["drawer-prices", totalPriceTable(g)],
+  for (const [id, html] of [["drawer-summary-weather", boardWeatherHtml(g)], ["drawer-betonline", betOnlineHtml(g)],
+                           ["drawer-exchange", exchangeTotalsHtml(g)], ["drawer-weather", weatherTable(g)], ["drawer-prices", totalPriceTable(g)],
                            ["drawer-odds", oddsTable(g)]]) {
     const el = document.getElementById(id);
     if (el) el.innerHTML = html;
@@ -588,12 +599,14 @@ function refreshDrawerQuotes() {
 }
 
 function renderDrawerTitle(g) {
-  const c = g.consensus || {};
-  const spreadHead = isNum(c.spread_now)
-    ? ` · spread ${fmtLine(c.spread_now)}${c.spread_src ? ` (${esc(c.spread_src)})` : ""}${isNum(c.total_now) ? ` · total ${fmtTotal(c.total_now)}` : ""}`
-    : "";
-  document.getElementById("drawer-title").innerHTML = `${esc(gameLabel(g))} ${signalPill(g.signal, g)}`
-    + `<span class="sub">${esc(kickoffLabel(g))} · ${esc((g.stadium && g.stadium.name) || "")} · ${esc(String(g.sport).toUpperCase())} wk ${esc(g.week)}${spreadHead}</span>`;
+  document.getElementById("drawer-title").innerHTML = `${esc(gameLabel(g))} ${watchBadge(g)}`
+    + `<span class="sub">${esc(kickoffLabel(g))} · ${esc(g.stadium?.name || "Stadium unavailable")}</span>`;
+  const windy = document.getElementById("drawer-windy");
+  const key = g.game_id + ":" + windyCoords(g);
+  if (windy.dataset.game !== key) {
+    windy.dataset.game = key;
+    windy.innerHTML = coordinateControl(g, "drawer");
+  }
 }
 
 function openDrawer(gameId) {
@@ -611,17 +624,21 @@ function openDrawer(gameId) {
   if (DRAWER.plot) { DRAWER.plot.destroy(); DRAWER.plot = null; }
   destroyWxPlots();
   document.getElementById("drawer-body").innerHTML = `
-    <div class="drawer-grid">
-      <div><h3>Weather</h3><div id="drawer-weather">${weatherTable(g)}</div></div>
-      <div><h3>Game Info</h3>${gameInfoTable(g)}</div>
+    <div id="drawer-summary-weather">${boardWeatherHtml(g)}</div>
+    <div class="drawer-price-summary">
+      <div><h3>BetOnline total</h3><div id="drawer-betonline">${betOnlineHtml(g)}</div></div>
+      <div><h3>Best exchange totals</h3><div id="drawer-exchange">${exchangeTotalsHtml(g)}</div></div>
     </div>
-    ${g.stadium ? `<h3>Stadium</h3>${compassCard(g)}` : ""}
+    <details class="drawer-section"><summary>Exchange quote details</summary><div id="drawer-prices">${totalPriceTable(g)}</div></details>
+    ${hourlyStrip(g)}
+    ${g.stadium ? `<h3>Stadium compass</h3>${compassCard(g)}` : ""}
+    <details class="drawer-section"><summary>Weather details</summary>
+      <div class="drawer-grid"><div id="drawer-weather">${weatherTable(g)}</div><div>${gameInfoTable(g)}</div></div>
+    </details>
     <div id="drawer-stadium-history">${stadiumHistoryDetails(g)}</div>
     <div id="drawer-stadium-climate">${typeof stadiumClimateDetails === "function" ? stadiumClimateDetails(g) : ""}</div>
-    <h3>Total price comparison</h3><div id="drawer-prices" style="overflow:auto">${totalPriceTable(g)}</div>
+    <details class="drawer-section"><summary>Raw odds by book</summary><div id="drawer-odds">${oddsTable(g)}</div></details>
     ${typeof confirmationControls === 'function' ? confirmationControls(g) : ''}
-    <h3 id="drawer-odds-heading" tabindex="-1">Odds by book (${g.sport === "cfb" ? "totals T-6d; spreads open" : "open"} → now)</h3><div id="drawer-odds" style="overflow:auto">${oddsTable(g)}</div>
-    ${hourlyStrip(g)}
     <h3>Forecast drift <span class="sub">(each pipeline run, kickoff-window mean)</span></h3>
     <div class="chart small" id="drift-chart"></div><span class="chart-note" id="drift-note">loading…</span>
     <h3>Line history</h3>
@@ -838,12 +855,11 @@ async function loadHistory(g) {
       value: (u, v) => (v == null ? "—" : DRAWER.market === "ml" ? fmtOdds(v) : DRAWER.market === "total" ? fmtTotal(v) : fmtLine(v)) })),
     ...(hasFair ? [{ label: "fair", stroke: "#c9a227", width: 1, dash: [4, 4], value: (u, v) => (v == null ? "—" : fmtTotal(v)) }] : []),
   ];
-  const width = Math.max(320, host.clientWidth || 640);
   if (typeof loadAlerts === "function") await loadAlerts().catch(() => {});
   if (DRAWER.game !== g || document.getElementById("hist-chart") !== host) return;
   const markers = alertMarkersFor(g);
   DRAWER.plot = new uPlot({
-    width, height: 220, series,
+    width: host.clientWidth, height: 220, series,
     axes: [
       { stroke: "#8b949e", grid: { stroke: "#242c38" }, values: (u, vals) => vals.map((v) => fmtShortET(v * 1000)) },
       { stroke: "#8b949e", grid: { stroke: "#242c38" }, size: 56 },

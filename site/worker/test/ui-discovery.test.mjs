@@ -6,8 +6,8 @@ import vm from 'node:vm';
 const now = Date.parse('2026-10-09T18:00:00Z');
 class Clock extends Date { static now() { return now; } }
 function ui() {
-  const ctx = vm.createContext({Date: Clock, URLSearchParams, Map, Set, console,
-    document: {}, navigator: {clipboard: {writeText: async value => {ctx.copied = value;}}}});
+  const ctx = vm.createContext({Date: Clock, URLSearchParams, Map, Set, console, setTimeout() {}, clearTimeout() {},
+    document: {querySelectorAll: () => []}, navigator: {clipboard: {writeText: async value => {ctx.copied = value;}}}});
   for (const file of ['discovery.js', 'app.js', 'signals.js', 'table.js', 'map.js', 'drawer.js']) {
     const source = readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8').replace(/\nboot\(\);\s*$/, '');
     vm.runInContext(source, ctx);
@@ -26,21 +26,58 @@ function ui() {
 }
 const run = (ctx, expression) => vm.runInContext(expression, ctx);
 
+test('Watchlist puts flags first and shows published weather and prices once per game', () => {
+  const ctx = ui();
+  const head = {querySelectorAll: () => []}, body = {querySelectorAll: () => []};
+  ctx.document.querySelector = selector => selector === '#table thead' ? head : body;
+  ctx.document.getElementById = () => null;
+  ctx.game.odds = {betonline: {total: {open_line: 48, open_kind: 'true_open', line: 46.5}}};
+  ctx.game.total_prices.best_under = {book: 'novig', side: 'under', line: 46.5, odds: 104};
+  ctx.game.weather.wind_fg = 99;
+  ctx.watch = {...ctx.game, game_id: 'watch', kickoff_utc: '2026-10-10T18:00:00Z',
+    process: {...ctx.game.process, discovery_state: 'near', discovery_reasons: ['wind_watch'], wind_mph: 12}};
+  run(ctx, 'renderTable([watch, game])');
+  assert.match(body.innerHTML, /Flag <span>1.*data-game="game"[^]*Watch <span>1.*data-game="watch"/s);
+  assert.equal((body.innerHTML.match(/class="watch-badge /g) || []).length, 2);
+  assert.match(body.innerHTML, /18\.0 mph/);
+  assert.doesNotMatch(body.innerHTML, /99\.0 mph/);
+  assert.match(body.innerHTML, /48 → <b>46\.5<\/b> · -1\.5 pts/);
+  assert.match(body.innerHTML, /U 46\.5 · \+104<\/b> · NoVig[^]*Depth unverified/);
+});
+
+test('Background polls rebuild cards only when quote data changes and stop during a pause', async () => {
+  const ctx = ui();
+  let renders = 0, intervals = 0, stopped = 0;
+  Object.assign(ctx, {
+    next: {}, painted() {}, rebuilt() { renders++; },
+    setInterval(fn, delay) { assert.equal(delay, 15000); return ++intervals; },
+    clearInterval(id) { stopped = id; },
+  });
+  run(ctx, "fetchJson = async () => next; paintBoardStatus = painted; render = rebuilt; startMetaPoll();");
+  ctx.next = {run_id: 'fixture', live_quotes: 'one'};
+  await run(ctx, 'pollBoard()');
+  await run(ctx, 'pollBoard()');
+  assert.equal(renders, 1);
+  ctx.next = {run_id: 'fixture', live_quotes: 'two', collection_paused: true};
+  await run(ctx, 'pollBoard()');
+  assert.equal(renders, 2);
+  assert.equal(intervals, 1);
+  assert.equal(stopped, 1);
+  assert.equal(run(ctx, 'META_POLL'), undefined);
+});
+
 test('Retained weather keeps its numbers with original time, visible age and stale styling', () => {
   const ctx = ui();
   const head = {querySelectorAll: () => []}, body = {querySelectorAll: () => []};
   ctx.document.querySelector = selector => selector === '#table thead' ? head : body;
   ctx.document.getElementById = () => null;
-  run(ctx, "STATE.book = 'pinnacle'; STATE.sort = null;");
   ctx.game.weather = {temp_fg: 58, wind_fg: 18, gust_fg: 25, rain_fg: 2, point_aged: true, retained: true,
     fetched_at: '2026-10-09T14:05:00Z', retained_from: '2026-10-09T14:05:00Z', retained_reason: 'source_unavailable'};
   Object.assign(ctx.game.process, {discovery_state: 'unknown', discovery_reasons: ['forecast_retained'],
     display_label: 'Forecast retained', display_muted: true, display_color: '#8b949e', flags: []});
   run(ctx, 'renderTable([game])');
   assert.match(body.innerHTML, /Forecast from .*10\/9.*10:05.*235 min ago.*source unavailable/);
-  assert.match(body.innerHTML, /class="pricing-stale muted"[^>]*>58<\/td>/);
-  assert.match(body.innerHTML, /class="pricing-stale muted"[^>]*>18\.0/);
-  assert.match(body.innerHTML, /class="pricing-stale muted"[^>]*>2\.0/);
+  assert.match(body.innerHTML, /weather-values muted[^]*18\.0 mph[^]*0\.0 mm[^]*58 °F/);
   assert.doesNotMatch(body.innerHTML, /Forecast incomplete/);
   assert.match(body.innerHTML, /Forecast retained; fresh evidence unavailable/);
   assert.match(run(ctx, 'weatherTable(game)'), /Retained forecast.*235 min ago.*source unavailable/);
@@ -53,7 +90,6 @@ test('Retained weather keeps its numbers with original time, visible age and sta
 test('Old cards without retained fields preserve ordinary weather rendering', () => {
   const ctx = ui();
   assert.equal(run(ctx, 'weatherCoverageHtml(game)'), '');
-  assert.equal(run(ctx, 'retainedWeatherAttrs(game.weather)'), '');
   assert.equal(run(ctx, 'retainedForecastText(game.weather)'), '');
   const html = run(ctx, 'weatherTable(game)');
   assert.match(html, /18\.0 mph/);
@@ -89,8 +125,8 @@ test('Flags, eligibility, pill label and color trust the record even when raw fi
   ctx.game.process.rain_agreement = 'agree'; ctx.game.process.wind_band = 'flag';
   assert.equal(run(ctx, 'decisionEligible(game)'), true);
   assert.deepEqual(Array.from(run(ctx, 'gameFlags(game)')), ['Heat', 'Alt+Heat']);
-  assert.match(run(ctx, 'signalPill(game.signal,game)'), /Rain models disagree/);
-  assert.match(run(ctx, 'signalPill(game.signal,game)'), /#8b949e/);
+  assert.match(run(ctx, 'watchBadge(game)'), /Rain models disagree/);
+  assert.equal(run(ctx, 'markerFill(game)'), '#8b949e');
   assert.match(run(ctx, 'popupHtml(game)'), /Rain models disagree/);
   ctx.game.process.eligible = false;
   ctx.game.process.ineligible_reasons = ['roof_unconfirmed'];
@@ -102,8 +138,8 @@ test('Older cards preserve the published label and show neutral refresh pending 
   ctx.game.signal = {label: 'Low (Rain)', flags: ['CFB Wind']};
   assert.equal(run(ctx, 'discoveryState(game).kind'), 'pending');
   assert.deepEqual(Array.from(run(ctx, 'gameFlags(game)')), []);
-  assert.match(run(ctx, 'signalPill(game.signal,game)'), /Low \(Rain\)/);
-  assert.match(run(ctx, 'signalPill(game.signal,game)'), /Refresh pending/);
+  assert.match(run(ctx, 'watchBadge(game)'), /Low \(Rain\)/);
+  assert.match(run(ctx, 'watchBadge(game)'), /Refresh pending/);
   assert.match(run(ctx, 'discoveryHtml(game)'), /pending/);
   assert.match(run(ctx, 'popupHtml(game)'), /Refresh pending/);
   assert.equal(run(ctx, 'verifiedOffer(game)'), null);
@@ -121,16 +157,36 @@ test('Preset results apply the same search, severity, week and sport controls', 
   run(ctx, 'STATE.signal = ""; STATE.week = 7;');
   assert.equal(run(ctx, 'presetGames(PRESETS.cfb_wind).length'), 0);
 });
-test('Exact stadium coordinate copy preserves latitude-longitude order, precision and failure feedback', async () => {
-  const ctx = ui(), status = {}, button = {dataset: {coordinates: run(ctx, 'stadiumCoordinates(game)')}, parentElement: {querySelector: () => status}};
-  ctx.button = button;
+test('Windy rounds to four decimals and keeps the map grouping key intact', async () => {
+  const ctx = ui(), label = {};
+  assert.equal(run(ctx, 'stadiumCoordinates(game)'), '51.603333, -0.066389');
+  assert.equal(run(ctx, 'windyCoords(game)'), '51.6033, -0.0664');
+  assert.equal(run(ctx, 'windyUrl(game)'), 'https://www.windy.com/51.6033/-0.0664?wind,51.6033,-0.0664,11');
+  const visible = {};
+  ctx.button = {dataset: {coordinates: run(ctx, 'windyCoords(game)'), copyKey: 'table:game'}, firstElementChild: label,
+    parentElement: {querySelector: () => visible}};
   await run(ctx, 'copyCoordinates(button)');
-  assert.equal(ctx.copied, '51.603333, -0.066389'); assert.match(status.textContent, /Copied/);
+  assert.equal(ctx.copied, '51.6033, -0.0664');
+  assert.equal(label.textContent, 'Copied');
+  assert.match(run(ctx, 'coordinateControl(game, "table")'), /aria-live="polite">Copied/);
+  assert.match(run(ctx, 'coordinateControl(game, "drawer")'), /aria-live="polite">Copy lat, lon/);
+
+  const field = {style: {}, select() {}, remove() {}};
   ctx.navigator.clipboard.writeText = async () => {throw new Error('denied');};
-  await run(ctx, 'copyCoordinates(button)'); assert.match(status.textContent, /select the coordinates/);
-  assert.match(run(ctx, 'popupHtml(game)'), /Copy lat, lon/);
-  assert.match(run(ctx, 'gameInfoTable(game)'), /51\.603333/);
+  Object.assign(ctx.document, {createElement: () => field, body: {append() {}}, execCommand: () => true});
+  await run(ctx, 'copyCoordinates(button)');
+  assert.equal(field.value, '51.6033, -0.0664');
+  assert.equal(label.textContent, 'Copied');
+  let selected;
+  ctx.document.execCommand = () => false;
+  ctx.document.createRange = () => ({selectNodeContents(node) { selected = node; }});
+  ctx.window = {getSelection: () => ({removeAllRanges() {}, addRange() {}})};
+  await run(ctx, 'copyCoordinates(button)');
+  assert.equal(selected, visible);
+  assert.equal(label.textContent, 'Select to copy');
+  assert.match(run(ctx, 'popupHtml(game)'), /51\.6033, -0\.0664.*[\s\S]*Windy/);
 });
+
 function offer(ctx) {
   ctx.game.execution_preview = {ok: true, game_id: 'game', board_run_id: 'fixture', publication_generation: 'fixture-generation', side: 'under', line: 46.5, stake_mode: 'principal',
     settlement_verified: true, rules_key: 'full-game-ot', principal: 500, fees: 5, payout_if_win: 1000, average_price: .505,
@@ -180,7 +236,7 @@ test('Exchange refresh deadline produces an explicit unavailable result without 
   assert.equal(run(ctx, 'DATA.games.cfb[0] === game'), true);
 });
 
-test('Tier filter, Signal sort, cluster colour and marker size come from the published record', () => {
+test('Tier filter, cluster colour and marker size come from the published record', () => {
   const ctx = ui();
   ctx.game.signal = {label: 'High Impact', size: 40, color: 'purple'};
   // Retained forecast: the raw label says High but the record ranks it as No.
@@ -202,8 +258,6 @@ test('Tier filter, Signal sort, cluster colour and marker size come from the pub
   assert.equal(run(ctx, 'severityRank(game)'), null);
   run(ctx, 'STATE.signal = "High"');
   assert.equal(run(ctx, 'filterDiscovery([game], STATE).length'), 0);
-  const column = run(ctx, 'tableColumns([])').find(c => c[4] === 'signal');
-  assert.equal(column[2], run(ctx, 'severityRank'));
 });
 
 test('Presets sort on the decision forecast, not the stitched wind', () => {
@@ -232,8 +286,7 @@ test('Map and drawer mark retained weather: no arrow, no live wind title, no sta
     retained: true, point_aged: true, fetched_at: '2026-10-09T14:05:00Z', retained_from: '2026-10-09T14:05:00Z', retained_reason: 'source_unavailable'};
   assert.equal(run(ctx, 'windArrowLen(game)'), 0);
   const popup = run(ctx, 'popupHtml(game)');
-  assert.match(popup, /class="pricing-stale muted" title="Forecast from[^"]*source unavailable[^"]*">18\.0 mph/);
-  assert.match(popup, /class="pricing-stale muted"[^>]*>2\.0 mm/);
+  assert.match(popup, /weather-values muted" title="Forecast from[^"]*source unavailable[^]*18\.0 mph[^]*0\.0 mm/);
   assert.match(popup, /Source<\/span><span>nws · retained/);
   assert.doesNotMatch(popup, /48h out/);
   const drawer = run(ctx, 'weatherTable(game)');

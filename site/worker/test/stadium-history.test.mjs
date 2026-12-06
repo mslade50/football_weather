@@ -51,10 +51,8 @@ test('Exact stadium and league provide full/recent paired records with explicit 
   const f=ui(),result=f.run('stadiumSignalHistory(game)');
   assert.equal(result.periods[0].n,14); assert.equal(result.periods[0].opening,'6–8–0'); assert.equal(result.periods[0].closing,'7–7–0');
   assert.equal(result.periods[1].n,5);
-  const compact=f.run('stadiumSignalCompact(game)');
-  assert.match(compact,/N=14.*small sample/); assert.match(compact,/Retrospective actual weather/);
   const detail=JSON.stringify(f.run('stadiumSignalEvidence(game)'));
-  assert.match(detail,/IEM airport/); assert.match(detail,/unaudited/); assert.match(detail,/not a validated forward policy/);
+  assert.match(detail,/N=14.*small sample/); assert.match(detail,/IEM airport/); assert.match(detail,/unaudited/); assert.match(detail,/not a validated forward policy/);
   f.ctx.game.weather.wind_fg=14;
   assert.equal(f.run('stadiumSignalHistory(game).periods[0].n'),48);
   f.ctx.game.sport='cfb'; assert.equal(f.run('stadiumSignalHistory(game).available'),false);
@@ -83,7 +81,7 @@ test('CFB exact venue records show synthetic paired threshold basis independentl
   const f=ui(); f.ctx.game={process:{decision_version:'decision-v1',eligible:true,discovery_state:'signal',discovery_reasons:['wind_signal'],ineligible_reasons:[],flags:[],thresholds:{wind_flag_mph:15},display_label:'Low',display_color:'blue'},sport:'cfb',season:2026,stadium:{stadium_id:'camp-randall-stadium',roof_state:'open'},
     venue_provenance:{source:'cfbd:fixture',source_id:'347',resolved_id:'camp-randall-stadium'},weather:{wind_fg:18,temp_fg:55},consensus:{spread_open:3}};
   const result=f.run('stadiumSignalHistory(game)'); assert.equal(result.available,true); assert.equal(result.periods[0].n,2);
-  assert.match(f.run('stadiumSignalCompact(game)'),/synthetic totals/);
+
   assert.match(JSON.stringify(f.run('stadiumSignalEvidence(game)')),/quarter-point synthetic|imputed/);
   f.ctx.game.venue_provenance.source_id='3699'; assert.match(f.run('stadiumSignalHistory(game).reason'),/conflict/);
   f.ctx.game.venue_provenance.source_id='347';
@@ -96,8 +94,8 @@ test('Venue renames match only verified IDs; missing coverage never becomes a ze
   delete f.ctx.game.venue_provenance; assert.equal(f.run('stadiumSignalHistory(game).available'),false);
   f.ctx.game.venue_provenance={source:'nflverse:fixture',source_id:'DAL00',resolved_id:'att-stadium'}; f.ctx.game.stadium.stadium_id='att-stadium';
   const known=f.run('stadiumSignalHistory(game)'); assert.equal(known.available,true); assert.equal(known.periods[0].n,0);
-  assert.match(f.run('stadiumSignalCompact(game)'),/No qualifying games in coverage/);
-  f.ctx.game.stadium.stadium_id='replacement-stadium'; assert.match(f.run('stadiumSignalCompact(game)'),/unavailable/);
+  assert.match(JSON.stringify(f.run('stadiumSignalEvidence(game)')),/No qualifying games in available coverage/);
+  f.ctx.game.stadium.stadium_id='replacement-stadium'; assert.match(JSON.stringify(f.run('stadiumSignalEvidence(game)')),/Unavailable/);
   f.ctx.game.stadium.stadium_id='highmark-stadium'; f.ctx.game.venue_provenance={source:'nflverse:fixture',source_id:'BUF00',resolved_id:'highmark-stadium'};
   assert.match(f.run('stadiumSignalHistory(game).reason'),/replaced/);
 });

@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pipeline.yml"
 
@@ -36,20 +37,18 @@ def _job(text: str, name: str) -> str:
     return text[start:min(ends)] if ends else text[start:]
 
 
-def test_schedule_backstop_is_off_the_minute(text: str):
-    assert "'17 9 * * *'" in text
+def test_collection_is_manual_and_heartbeat_is_paused(text: str):
+    workflow = yaml.safe_load(text)
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    assert workflow["env"]["FOOTBALL_COLLECTION_PAUSED"] == "${{ vars.FOOTBALL_COLLECTION_PAUSED || '1' }}"
 
 
-def test_schedule_in_season_cadence(text: str):
-    # ARCH §9.1 mirrored as GitHub crons (site/worker/SETUP.md §7); all off-the-hour.
-    import re
-    crons = re.findall(r"- cron: '([^']+)'", text)
-    assert len(crons) >= 5
-    for c in crons:
-        assert c.split()[0] in ("17", "47"), c
-    # Sparse backstop only: the Worker owns the hourly game-day cadence.
-    assert "'17 15,18,21 * * 6'" in text      # Sat CFB every 3h
-    assert "'17 0,3,15,18,21 * * 0'" in text  # Sun NFL every 3h (GitHub DOW 0=Sun)
+def test_active_book_switches(text: str):
+    env = yaml.safe_load(text)["env"]
+    assert {key: val for key, val in env.items() if key.startswith("BOOK_")} == {
+        f"BOOK_{book}_ENABLED": f"${{{{ vars.BOOK_{book}_ENABLED || '{default}' }}}}"
+        for book, default in (("BETONLINE", 1), ("KALSHI", 1), ("NOVIG", 1), ("POLYMARKET_US", 1), ("PROPHETX", 0))
+    }
 
 
 def test_backstop_defers_to_recent_worker_dispatch(text: str):
@@ -279,7 +278,7 @@ def test_playwright_publish_job_ingests_handoff_after_light(text: str):
     assert "path: data/" in download
     assert "continue-on-error: true" in download
     build = _step(pw, "Build board (BetOnline)")
-    assert ('python -m pipeline.build --sport "$SPORT" --scope odds --books betonline,betcris --print --no-alerts '
+    assert ('python -m pipeline.build --sport "$SPORT" --scope odds --books betonline --print --no-alerts '
             '--run-id "$RUN_ID" --merge-into-r2 --ingest-lines data/pw-lines') in build
     assert 'ECMWF_OD_CACHE_ONLY: "1"' in build
     assert "ECMWF_OD_CACHE_ONLY" not in _step(_job(text, "light"), "Build board")
@@ -320,33 +319,6 @@ def test_same_workflow_raw_weather_handoff(text: str):
     assert "--reuse-weather-dir data/weather-reuse" in _step(text, "Build board (BetOnline)")
     assert "retention-days: 1" in upload
     assert "continue-on-error: true" in download
-
-
-def test_cron_backstop_has_no_duplicate_ticks_and_is_thinner(text: str):
-    import re
-    from collections import Counter
-
-    def numbers(field, last):
-        values = set()
-        for part in field.split(","):
-            span, _, step = part.partition("/")
-            bounds = (0, last) if span == "*" else tuple(map(int, span.split("-"))) if "-" in span else (int(span), int(span))
-            values.update(range(bounds[0], bounds[1] + 1, int(step or "1")))
-        return values
-
-    result = Counter()
-    for cron in re.findall(r"- cron: '([^']+)'", text):
-        minute, hour, _, _, day = cron.split()
-        for d in numbers(day, 6):
-            for h in numbers(hour, 23):
-                for m in numbers(minute, 59):
-                    result[d, h, m] += 1
-    assert max(result.values()) == 1
-    # Never hourly: no two scheduled ticks closer than 2h apart on game days (Sat/Sun).
-    for d in (6, 0):
-        hours = sorted(h for (dd, h, _m) in result if dd == d)
-        assert all(b - a >= 2 or b - a == 0 for a, b in zip(hours, hours[1:], strict=False)), (d, hours)
-    assert len(result) <= 45  # was 100+ ticks/week before the Worker became primary
 
 
 def test_telegram_on_failure(text: str):

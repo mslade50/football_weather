@@ -215,22 +215,13 @@ def test_workflow_is_manual_and_does_not_add_a_cron() -> None:
     path = ROOT / ".github" / "workflows" / "stadium-climate.yml"
     text = path.read_text(encoding="utf-8")
     workflow = yaml.safe_load(text)
-    assert "workflow_dispatch" in workflow[True]
-    assert "schedule" not in workflow[True]
-    assert "schedule:" not in text and "crons" not in text
+    assert set(workflow[True]) == {"workflow_dispatch"}
     runs = "\n".join(step.get("run", "") for step in workflow["jobs"]["export"]["steps"])
     assert "python -m scripts.export_stadium_climate" in runs
     assert "git commit" not in runs and "git push" not in runs
     assert workflow["permissions"]["contents"] == "write"
     opened = next(step for step in workflow["jobs"]["export"]["steps"] if "create-pull-request" in step.get("uses", ""))
     assert "labels" not in opened.get("with", {})
-    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
-    assert "data/raw/stadium_game_climate.json" in deploy
-    path_block = deploy.split("paths:", 1)[1].split("workflow_dispatch", 1)[0]
-    assert "nfl_stadium_signal_history.json" not in path_block
-    assert "cfb_stadium_signal_history.json" not in path_block
-    wrangler = (ROOT / "site" / "worker" / "wrangler.toml").read_text(encoding="utf-8")
-    assert wrangler.count('crons = [') == 1
 
 
 def test_committed_climate_json_is_real_and_under_the_cap() -> None:

@@ -1,6 +1,6 @@
 """Contract tests for .github/workflows/deploy.yml + site/worker/wrangler.toml
 (PLAN Phase 3): migrations run before deploy, Worker tests gate the deploy,
-free-plan cron budget (2 triggers), bindings the Worker expects."""
+manual dispatch, paused Worker triggers and bindings."""
 from __future__ import annotations
 
 import re
@@ -12,7 +12,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / ".github" / "workflows" / "deploy.yml"
 WRANGLER = ROOT / "site" / "worker" / "wrangler.toml"
-WORKER = ROOT / "site" / "worker" / "index.js"
 
 
 @pytest.fixture(scope="module")
@@ -34,15 +33,8 @@ def _steps(wf: dict) -> list[dict]:
     return wf["jobs"]["deploy"]["steps"]
 
 
-def test_parses_and_targets_site_paths(wf: dict):
-    on = wf[True]
-    assert on["push"]["branches"] == ["main"]
-    paths = on["push"]["paths"]
-    assert "site/**" in paths
-    assert "data/raw/stadium_game_climate.json" in paths
-    assert "data/raw/nfl_stadium_signal_history.json" not in paths
-    assert "data/raw/cfb_stadium_signal_history.json" not in paths
-    assert "workflow_dispatch" in on
+def test_deploy_is_manual(wf: dict):
+    assert set(wf[True]) == {"workflow_dispatch"}
 
 
 def test_concurrency_queues(wf: dict):
@@ -70,6 +62,7 @@ def test_deploy_uses_wrangler_action(wf: dict):
 
 def test_ci_bundles_with_the_deployment_major_without_upload():
     ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert set(ci[True]) == {"workflow_dispatch"}
     bundle = next(s for s in ci["jobs"]["test"]["steps"] if s.get("name") == "Worker bundle check")
     assert bundle["working-directory"] == "site/worker"
     assert "wrangler@4 deploy --dry-run" in bundle["run"]
@@ -98,20 +91,9 @@ def test_wrangler_bindings(toml_text: str):
     assert 'migrations_dir = "migrations"' in toml_text
 
 
-def test_wrangler_free_plan_two_crons(toml_text: str):
-    block = toml_text.split("crons = [", 1)[1].split("]", 1)[0]
-    crons = re.findall(r'"([^"]+)"', block)
-    assert crons == ["*/30 * * * *", "15 17 * * *"]
-    for c in crons:
-        dow = c.split()[4]
-        assert "0" not in dow.replace("*", ""), f"Quartz DOW is 1-7: {c}"
-
-
-def test_worker_handles_every_cron(toml_text: str):
-    block = toml_text.split("crons = [", 1)[1].split("]", 1)[0]
-    worker = WORKER.read_text(encoding="utf-8")
-    for c in re.findall(r'"([^"]+)"', block):
-        assert c in worker, f"{c} missing from CRON_PLAN"
+def test_wrangler_collection_is_paused(toml_text: str):
+    assert re.search(r"^\[triggers\]\s*\ncrons = \[\]$", toml_text, re.MULTILINE)
+    assert 'FOOTBALL_COLLECTION_PAUSED = "1"' in toml_text
 
 
 def test_migrations_exist_in_order():

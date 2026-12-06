@@ -553,6 +553,8 @@ def upsert_alert_record(alerts: dict, key: str, fields: dict[str, Any], now: str
     rec = records.get(key)
     if not isinstance(rec, dict):
         rec = {"alert_key": key, "first_sent_at": now, "sends": 0, "status": "open"}
+        if fields.get("tier") is not None:
+            rec["first_tier"] = fields["tier"]
         for k in ("line", "odds", "fair", "edge"):
             rec[f"first_{k}"] = fields.get(f"last_{k}", fields.get(f"first_{k}"))
         records[key] = rec

@@ -340,6 +340,7 @@ async function apiRoute(url, request, env, identity) {
       return jsonResponse({
         ok: true,
         role: identity.role,
+        collection_paused: env.FOOTBALL_COLLECTION_PAUSED === "1",
         notifications: {
           football_telegram_enabled: env.FOOTBALL_TELEGRAM_ENABLED === "1",
           // Health pages stay on unless this is exactly "0". The pick switch does not gate them.
@@ -572,6 +573,7 @@ async function handleFetchInner(request, env) {
       if (name === 'meta.json') {
           const dispatch = await readR2Json(env, 'board/cf_dispatch.json');
           return jsonResponse({ ...payload, publication_status: env.PUBLICATION_META?.publication_status || 'legacy_unverified',
+            collection_paused: env.FOOTBALL_COLLECTION_PAUSED === "1",
             refresh: refreshStatus(payload, Date.now(), dispatch),
             resident: residentEvidence(payload, await readR2Json(env, 'board/live_quotes.json')) });
       }

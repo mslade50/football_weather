@@ -5,7 +5,6 @@ import vm from 'node:vm';
 
 function preview() {
   const ctx = vm.createContext({
-    STATE: { book: '' }, HK: 0, HOVER: {},
     isNum: (v) => typeof v === 'number' && Number.isFinite(v),
     parseTs: (v) => v ? new Date(v) : null,
     fmtTotal: String, fmtLine: String, fmtOdds: String, fmtShortET: String, bookLabel: String,
@@ -29,8 +28,6 @@ test('Only exchange references appear; unverified depth cannot become a recommen
   assert.equal(vm.runInContext('totalPriceQuotes(game, "under").length', ctx), 2);
   assert.ok(vm.runInContext('totalPriceQuotes(game).every(q => q.book !== "draftkings")', ctx));
   assert.match(vm.runInContext('exchangeOfferHtml(game)', ctx), /Liquidity unverified/);
-  ctx.STATE.book = 'novig';
-  assert.equal(vm.runInContext('totalPriceQuotes(game)[0].book', ctx), 'novig');
 });
 
 test('Missing and started games show no verified recommendation', () => {
@@ -44,13 +41,13 @@ test('Spread coverage is independent of total coverage in both new and older pay
   const ctx = preview();
   ctx.game.consensus = {spread_open: -3, spread_now: -3, spread_src: 'pin', n_books: 3, thin: false,
     spread_n_books: 1, spread_thin: true, total_n_books: 3, total_thin: false};
-  assert.match(vm.runInContext('consensusSpreadCell(game)', ctx), /1 book/);
+  assert.equal(vm.runInContext('marketCoverage(game, "spread")', ctx), 1);
   assert.equal(vm.runInContext('marketCoverage(game, "total")', ctx), 3);
   delete ctx.game.consensus.spread_n_books;
   ctx.game.odds = {pinnacle: {spread: {home_line: -3}, total: {line: 47}},
     betcris: {spread: {open_line: -2.5}, total: {line: 47}},
     betonline: {spread: {}, total: {line: 46.5}}};
-  assert.match(vm.runInContext('consensusSpreadCell(game)', ctx), /1 book/);
+  assert.equal(vm.runInContext('marketCoverage(game, "spread")', ctx), 1);
 });
 
 test('Late first-observed CFB baselines are not labeled as observed at T minus six days', () => {

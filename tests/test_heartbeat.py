@@ -79,6 +79,15 @@ def test_stale_once_then_recovery_once_across_runs(runtime):
     assert pages.plan_from_env()["action"] == "none"
 
 
+def test_paused_heartbeat_publishes_status_without_opening_incident(runtime, monkeypatch):
+    monkeypatch.setenv("FOOTBALL_COLLECTION_PAUSED", "1")
+    assert assess(runtime["tick"], NOW)["status"] == "paused"
+    decision = pages.plan_from_env()
+    assert decision["action"] == "none"
+    assert runtime["marker"]["heartbeat"]["status"] == "paused"
+    assert runtime["marker"]["heartbeat"]["open"] is False
+
+
 def test_failed_send_retries_failure_and_recovery(runtime, monkeypatch):
     from scripts.notify_failure import notify
 

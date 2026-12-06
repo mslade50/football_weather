@@ -513,6 +513,17 @@ def test_alert_records_pruned_closed_first():
     assert sorted(alerts["records"]) == ["k3", "k4", "k5"]
 
 
+def test_follow_up_preserves_first_tier_in_alert_state(tmp_path):
+    alerts, tg = _fresh()
+    first = A.edge_candidates(card(), alerts, CFG)[0]
+    _live([first], alerts, tg)
+    follow_up = A.Candidate("move", "move", "nfl", "Moved", game_id=GID, record={"edge_key": first.key, "tier": "high"})
+    A._mark(follow_up, alerts, MORNING, A.Outcome())
+    pstate.save_alerts(tmp_path, alerts)
+    record = pstate.get_alert_record(pstate.load_alerts(tmp_path), first.key)
+    assert (record["first_tier"], record["tier"]) == ("mid", "high")
+
+
 # ---- D1 mirror + board payloads ----------------------------------------------------
 
 def test_d1_alert_rows_and_upsert_freeze_first_columns():

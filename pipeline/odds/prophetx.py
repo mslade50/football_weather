@@ -31,7 +31,7 @@ import httpx
 from bookfeeds_core.prophetx import DEFAULT_BASE_URL, ProphetXClient
 from bookfeeds_core.prophetx import ProphetXConfigError as ProphetXConfigError
 from pipeline.contracts import GameLine
-from pipeline.odds.base import BaseScraper, Capture, book_enabled
+from pipeline.odds.base import BaseScraper, Capture
 from pipeline.odds.base import load_dotenv_once as _load_dotenv
 from pipeline.odds.parsers import prophetx as parser
 
@@ -43,7 +43,7 @@ CHUNK = 100
 
 
 def enabled() -> bool:
-    return book_enabled("prophetx")
+    return os.environ.get("BOOK_PROPHETX_ENABLED") == "1"
 
 
 def _text(value: Any) -> str:

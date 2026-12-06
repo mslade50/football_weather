@@ -24,22 +24,18 @@ for(const sport of ['nfl','cfb']) {
   assert.equal(game.odds.betcris.total.last_observed.status,'expired');
   assert.equal(game.odds.polymarket_us.total.last_observed.status,'unavailable');
   ctx.game=game;ctx.games=data.games;
-  run(`STATE.sport='${sport}'; STATE.sort=null; BOOK_SPREADS=false; DATA.games.${sport}=games; BOOKS=['pinnacle','fanduel','betcris','betonline','kalshi','polymarket_us'];`);
+  run(`STATE.sport='${sport}'; STATE.sort=null; DATA.games.${sport}=games;`);
   assert.equal(run('currentGames().length'),1); // Default candidate board, both leagues.
   run('renderTable(currentGames())');
   const head=nodes.get('#table thead').innerHTML,body=nodes.get('#table tbody').innerHTML;
-  assert.doesNotMatch(head,/Exchange under/);assert.doesNotMatch(body,/best-price|exchange-detail/);
-  assert.equal((head.match(/<th /g)||[]).length,18);
-  assert.equal((body.match(/<td[ >]/g)||[]).length,18);
-  for (const book of ['pinnacle','fanduel','betcris','polymarket_us']) {
-    const cell = run(`bookTotalCell(game,'${book}')`);
-    assert.match(cell,/<b>46.5<\/b>/);
-    assert.match(cell,/<span class="sub">-110<\/span>/);
-  }
-  assert.match(run("bookTotalCell(game,'never_observed')"),/>—<\/td>/);
-  assert.equal(run('tableColumns(BOOKS,false)[3][2](game)'),55); // Temp moved with header/cells.
-  run('BOOK_SPREADS=true; STATE.sort=3; renderTable(currentGames())');
-  assert.equal((nodes.get('#table tbody').innerHTML.match(/<td[ >]/g)||[]).length,24);
+  assert.equal((head.match(/<th /g)||[]).length,5);
+  assert.equal((body.match(/<td[ >]/g)||[]).length,5);
+  assert.match(body,/<tr class="watch-group (signal|near)"><th colspan="5">/);
+  assert.match(body,/betonline-cell.*Unavailable/);
+  assert.match(body,/exchange-cell.*No ranked exchange total/);
+  assert.doesNotMatch(body,/Pinnacle|FanDuel|Betcris/);
+  run("STATE.sort='weather'; renderTable(currentGames())");
+  assert.match(nodes.get('#table thead').innerHTML,/aria-sort="descending"[^<]*<button[^>]*data-col="weather"/);
   assert.equal(run('typeof exchangeOfferHtml'),'function'); // Drawer/map data retained.
   const originalNow=Date.now;
   try {
@@ -49,5 +45,5 @@ for(const sport of ['nfl','cfb']) {
   } finally {Date.now=originalNow;}
 }
 assert.doesNotMatch(readFileSync(new URL('../../site/web/index.html',import.meta.url),'utf8'),/Verified all-in price/);
-assert.match(readFileSync(new URL('../../site/web/styles.css',import.meta.url),'utf8'),/td\.stadium-cell \{ grid-column: 1 \/ -1/);
+assert.match(readFileSync(new URL('../../site/web/styles.css',import.meta.url),'utf8'),/\.watch-table \.watch-game \{ display: grid/);
 console.log('Partial producer -> sealed publication -> Worker GET -> default NFL/CFB board passed');

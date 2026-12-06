@@ -71,6 +71,13 @@ function discoveryHtml(g) {
   const s = discoveryState(g);
   return `<span class="discovery ${s.kind}">${esc(s.label)}</span>`;
 }
+function watchBadge(g) {
+  const record = publishedDecision(g);
+  const kind = record?.discovery_state || "pending";
+  const label = {signal: "Flag", near: "Watch", quiet: "Quiet", moved: "Price moved",
+    unknown: "Unknown", ineligible: "Ineligible", pending: "Refresh pending"}[kind];
+  return `<span class="watch-badge ${esc(kind)}" title="${esc(record?.display_label || g.signal?.label || label)}">${label}</span>`;
+}
 function filterDiscovery(rows, state, preset = null) {
   return rows.filter(g => {
     const d = discoveryState(g);
@@ -91,16 +98,58 @@ function stadiumCoordinates(g) {
   return finiteValue(st.lat) && finiteValue(st.lon) && Math.abs(st.lat) <= 90 && Math.abs(st.lon) <= 180
     ? `${st.lat}, ${st.lon}` : "";
 }
-function coordinateControl(g) {
-  const value = stadiumCoordinates(g);
-  return value ? `<span class="coordinates" tabindex="0">${esc(value)}</span><button type="button" class="copy-coordinates controlbtn"
-    data-coordinates="${esc(value)}" aria-label="Copy stadium latitude, longitude for Windy">Copy lat, lon</button><span class="copy-status sub" role="status"></span>`
+function windyCoords(g) {
+  if (!stadiumCoordinates(g)) return "";
+  const st = g.stadium;
+  return `${(+st.lat).toFixed(4)}, ${(+st.lon).toFixed(4)}`;
+}
+function windyUrl(g) {
+  const coords = windyCoords(g);
+  if (!coords) return "";
+  const [lat, lon] = coords.split(", ");
+  return `https://www.windy.com/${lat}/${lon}?wind,${lat},${lon},11`;
+}
+const COPY_FEEDBACK = new Map();
+function coordinateControl(g, surface) {
+  const value = windyCoords(g);
+  const key = surface + ":" + g.game_id;
+  return value ? `<span class="windy-actions"><span class="coordinates">${value}</span><button type="button" class="copy-coordinates controlbtn"
+    data-coordinates="${value}" data-copy-key="${esc(key)}"><span aria-live="polite">${COPY_FEEDBACK.get(key)?.label || "Copy lat, lon"}</span></button><a class="controlbtn" href="${windyUrl(g)}" target="_blank" rel="noopener">Windy ↗</a></span>`
     : '<span class="muted">Coordinates unavailable</span>';
 }
 async function copyCoordinates(button) {
-  const value = button.dataset.coordinates, status = button.parentElement.querySelector(".copy-status");
-  try { await navigator.clipboard.writeText(value); status.textContent = "Copied for Windy"; }
-  catch (_) { status.textContent = "Copy unavailable; select the coordinates above"; }
+  const value = button.dataset.coordinates;
+  let copied = false;
+  try { await navigator.clipboard.writeText(value); copied = true; }
+  catch (_) {
+    const input = document.createElement("textarea");
+    input.value = value;
+    input.readOnly = true;
+    input.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+    const focused = document.activeElement;
+    document.body.append(input);
+    input.select();
+    try { copied = document.execCommand("copy"); } catch (_) { /* Select the visible coordinates below. */ }
+    input.remove();
+    focused?.focus({preventScroll: true});
+  }
+  if (!copied) {
+    const range = document.createRange();
+    range.selectNodeContents(button.parentElement.querySelector(".coordinates"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  const key = button.dataset.copyKey, label = copied ? "Copied" : "Select to copy";
+  button.firstElementChild.textContent = label;
+  clearTimeout(COPY_FEEDBACK.get(key)?.timer);
+  const timer = setTimeout(() => {
+    COPY_FEEDBACK.delete(key);
+    for (const current of document.querySelectorAll(".copy-coordinates")) {
+      if (current.dataset.copyKey === key) current.firstElementChild.textContent = "Copy lat, lon";
+    }
+  }, 2000);
+  COPY_FEEDBACK.set(key, {label, timer});
 }
 function quoteClock(q) { return q.fetched_at || q.updated_at || null; }
 function clockLabel(stamp) {
@@ -169,10 +218,8 @@ function exchangeUnavailableState(g) {
       return {label: "Under line changed", note: "Check depth at the current total"};
     return {label: "Liquidity unverified", note: "Stake / fees / rules did not qualify"};
   }
-  const quotes = (g.total_prices?.quotes || []).filter(q => EXCHANGE_BOOKS.has(q.book) && q.side === "under"
-    && (typeof STATE === "undefined" || !STATE.book || q.book === STATE.book));
-  const evidence = (g.total_prices?.quote_evidence || []).filter(q => EXCHANGE_BOOKS.has(q.book) && q.side === 'under'
-    && (typeof STATE === 'undefined' || !STATE.book || q.book === STATE.book));
+  const quotes = (g.total_prices?.quotes || []).filter(q => EXCHANGE_BOOKS.has(q.book) && q.side === "under");
+  const evidence = (g.total_prices?.quote_evidence || []).filter(q => EXCHANGE_BOOKS.has(q.book) && q.side === "under");
   const selected = g.fresh_odds?.selected_line ?? g.consensus?.total_now;
   const fresh = [...quotes].sort((a, b) => Date.parse(quoteClock(b)) - Date.parse(quoteClock(a))).find(q => {
     const age = Date.now() - Date.parse(quoteClock(q));

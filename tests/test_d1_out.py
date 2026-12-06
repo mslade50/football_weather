@@ -239,6 +239,21 @@ def test_run_row_and_statement_order_and_write_sql(tmp_path: Path):
     assert d1_out.write_sql(p, []) is None and not p.exists()  # empty run removes the file (hashFiles gate)
 
 
+def test_games_upsert_preserves_existing_impact_at_kickoff():
+    import sqlite3
+
+    game = _game()
+    pregame = d1_out.game_rows([game], NOW)[0]
+    pregame.update(gs_fg=-5.0, gs_fg_v2=-7.0)
+    at_kickoff = dict(pregame, updated_at=pregame["kickoff_utc"], status="in_progress", gs_fg=0.0, gs_fg_v2=0.0)
+    with sqlite3.connect(":memory:") as conn:
+        columns = ", ".join(d1_out.GAME_COLS)
+        conn.execute(f"CREATE TABLE games ({columns}, PRIMARY KEY(game_id))")
+        for row in (pregame, at_kickoff):
+            conn.execute(d1_out.build_statements(games=[row])[0])
+        assert conn.execute("SELECT gs_fg, gs_fg_v2, status FROM games").fetchone() == (-5.0, -7.0, "in_progress")
+
+
 # ---- build() wiring --------------------------------------------------------------------------
 
 def _fake_run_sport(ctx: RunContext, sport: str, raw: Any, season: Any, books: Any = (), state_dir: Path = Path("."),

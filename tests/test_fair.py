@@ -73,6 +73,18 @@ def test_vigfree_exchange_uses_prob_raw():
     assert F.vigfree_prob(b, a) == 0.38
 
 
+@pytest.mark.parametrize("reference", ["betonline", "pinnacle", None])
+def test_exchange_main_ladder_outlier_is_excluded_from_consensus_and_edges(reference):
+    lines = _pair("kalshi", "total", 33.5) + _pair("novig", "total", 48.5)
+    if reference:
+        lines += _pair(reference, "total", 56.5)
+    expected = {"novig": 48.5, reference: 56.5} if reference else {"kalshi": 33.5, "novig": 48.5}
+    assert F.consensus("cfb", lines, "total").books == expected
+    game = F.evaluate_game("cfb", GID, lines, -5, 0)
+    assert {edge.book: edge.line for edge in game.edges} == expected
+    assert {line.book: line.line for line in F.filter_exchange_total_outliers(lines)} == expected
+
+
 # ---- key-number tables -----------------------------------------------------------
 @pytest.mark.parametrize("sport", ["nfl", "cfb"])
 def test_spread_cumulative_monotone_and_odd_symmetric(sport):

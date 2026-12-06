@@ -1195,7 +1195,7 @@ def apply_scores(rows: Iterable[GameRow], scores: Mapping[tuple, tuple[int, int]
 
 def fetch_results(rows: Sequence[GameRow], book: Any = None, *, get: Callable[[str, Mapping[str, str]], Any] = _get_json,
                   cfbd_key: Optional[str] = None, sleep: Callable[[float], None] = time.sleep,
-                  deadline: Optional[float] = None) -> dict[str, int]:
+                  deadline: Optional[float] = None, warnings: list[str] | None = None) -> dict[str, int]:
     """CFB: CFBD /games per (season, week) when ``CFBD_API_KEY`` is set, else ESPN
     scoreboard; NFL: nflverse games.csv. ``book`` = StadiumBook for team resolution."""
     import httpx
@@ -1203,6 +1203,11 @@ def fetch_results(rows: Sequence[GameRow], book: Any = None, *, get: Callable[[s
     counts = {"cfbd": 0, "espn": 0, "nflverse": 0}
     cfb = [r for r in rows if r.sport == "cfb" and r.home_score is None]
     nfl = [r for r in rows if r.sport == "nfl" and r.home_score is None]
+
+    def report(message: str) -> None:
+        print(f"::warning::Score fetch: {message}", flush=True)
+        if warnings is not None:
+            warnings.append(message)
 
     def resolve_name(sport: str, name: str) -> Optional[str]:
         if book is not None:
@@ -1224,21 +1229,30 @@ def fetch_results(rows: Sequence[GameRow], book: Any = None, *, get: Callable[[s
             if key:
                 try:
                     stype, wk = ("postseason", week - 15) if week > 15 else ("regular", week)
-                    payload = httpx.get(f"{CFBD_BASE}/games", params={"year": season, "week": wk, "seasonType": stype},
-                                        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-                                        timeout=HTTP_TIMEOUT_S).json()
-                    counts["cfbd"] += apply_scores(grp, parse_cfbd_scores(payload, lambda n: resolve_name("cfb", n)), "cfbd")
-                    sleep(NET_SLEEP_S)
-                    continue
-                except Exception:  # noqa: BLE001
-                    pass
+                    response = httpx.get(f"{CFBD_BASE}/games", params={"year": season, "week": wk, "seasonType": stype},
+                                         headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+                                         timeout=HTTP_TIMEOUT_S)
+                    response.raise_for_status()
+                    scores = parse_cfbd_scores(response.json(), lambda n: resolve_name("cfb", n))
+                    applied = apply_scores(grp, scores, "cfbd")
+                except Exception as exc:  # noqa: BLE001
+                    report(f"CFBD {season} week {week}: {exc}")
+                else:
+                    counts["cfbd"] += applied
+                    if applied:
+                        sleep(NET_SLEEP_S)
+                        continue
+                    report(f"CFBD {season} week {week}: no matching completed scores")
             try:
                 stype, wk = (3, week - 15) if week > 15 else (2, week)
                 payload = get(ESPN_SCOREBOARD.format(league="college-football"),
                               {"dates": str(season), "week": str(wk), "seasontype": str(stype), "groups": "80", "limit": "400"})
-                counts["espn"] += apply_scores(grp, parse_espn_scores(payload, resolve_espn), "espn")
-            except Exception:  # noqa: BLE001
-                pass
+                applied = apply_scores(grp, parse_espn_scores(payload, resolve_espn), "espn")
+                counts["espn"] += applied
+                if not applied:
+                    report(f"ESPN {season} week {week}: no matching completed scores")
+            except Exception as exc:  # noqa: BLE001
+                report(f"ESPN {season} week {week}: {exc}")
             sleep(NET_SLEEP_S)
     if nfl and _within_budget(deadline):
         try:
@@ -1805,7 +1819,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pass
         # Scores and observed weather drive the weekly grade. Previous-run weather is
         # optional enrichment, so it goes last and can be skipped when the provider is slow.
-        sources["results"] = fetch_results(rows, book, deadline=deadline)
+        result_warnings: list[str] = []
+        sources["results"] = fetch_results(rows, book, deadline=deadline, warnings=result_warnings)
+        if result_warnings:
+            sources["result_warnings"] = result_warnings
         sources["actuals"] = fetch_actuals(rows, deadline=deadline)
         sources["previous_runs"] = fetch_previous_runs(rows, deadline=deadline)
         sources["network_elapsed_seconds"] = round(time.monotonic() - network_started, 1)

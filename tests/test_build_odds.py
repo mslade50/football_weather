@@ -14,7 +14,6 @@ import pytest
 from pipeline import build
 from pipeline import state as pstate
 from pipeline.build import (
-    BOOK_ORDER,
     HTTPX_BOOKS,
     books_for_scope,
     card_odds,
@@ -107,20 +106,23 @@ class _Book:
 
 # ---- scope / books --------------------------------------------------------------
 
-def test_books_for_scope():
+def test_books_for_scope(monkeypatch):
+    for book in build.BOOK_REGISTRY:
+        monkeypatch.delenv(f"BOOK_{book.upper()}_ENABLED", raising=False)
     assert books_for_scope("weather") == []
-    assert books_for_scope("light") == list(HTTPX_BOOKS)
-    assert "betonline" not in books_for_scope("light")
-    assert books_for_scope("full") == list(BOOK_ORDER)
+    assert HTTPX_BOOKS == ("kalshi", "novig", "polymarket_us", "prophetx")
+    assert books_for_scope("light") == ["kalshi", "novig", "polymarket_us"]
+    assert books_for_scope("full") == ["kalshi", "novig", "polymarket_us", "betonline"]
     assert books_for_scope("odds", ["betonline"]) == ["betonline"]
-    assert books_for_scope("odds") == list(BOOK_ORDER)
-    assert books_for_scope("light", ["betonline", "pinnacle"]) == ["pinnacle"]  # light never runs Playwright
+    assert books_for_scope("odds") == books_for_scope("full")
+    assert books_for_scope("odds", ["pinnacle", "fanduel", "betcris"]) == ["pinnacle", "fanduel", "betcris"]
+    assert books_for_scope("light", ["betonline", "pinnacle", "kalshi"]) == ["kalshi"]
     with pytest.raises(ValueError):
         books_for_scope("full", ["nosuchbook"])
 
 
 def test_exchange_scope_scrapes_only_enabled_exchanges(monkeypatch):
-    exchanges = ["kalshi", "novig", "prophetx", "polymarket_us"]
+    exchanges = ["kalshi", "novig", "polymarket_us", "prophetx"]
     for book in exchanges:
         monkeypatch.setenv(f"BOOK_{book.upper()}_ENABLED", "1")
     assert books_for_scope("exchanges") == exchanges
@@ -266,16 +268,16 @@ def _by_game(lines: list[GameLine]) -> dict[str, list[GameLine]]:
     return out
 
 
-@pytest.mark.parametrize("sport,reference", [("nfl", "betonline"), ("cfb", "fanduel")])
-def test_card_odds_preserves_reference_total_and_consensus(sport, reference):
-    lines = [_ln(reference, "spread", "home", -2.5, -115), _ln(reference, "total", "under", 47, -108),
+@pytest.mark.parametrize("sport", ["nfl", "cfb"])
+def test_card_odds_preserves_reference_total_and_consensus(sport):
+    lines = [_ln("betonline", "spread", "home", -2.5, -115), _ln("betonline", "total", "under", 47, -108),
              _ln("pinnacle", "spread", "home", -3, -108), _ln("pinnacle", "total", "under", 47.5, -105)]
     lines = [replace(line, sport=sport) for line in lines]
     cons = _consensus(sport, lines)
     out = card_odds(sport, KC_BUF, _by_game(lines), cons)
     assert out["current_total"] == 47 and out["total_proj"] == 47.5
-    assert out["ref_book"] == reference
-    assert out["spread"] == (-2.75 if sport == "nfl" else -3)
+    assert out["ref_book"] == "betonline"
+    assert out["spread"] == -2.75
     impact = SimpleNamespace(gs_fg_pct=-4, away_fg_pct=-2)
     block = build.json_out.fair_block(None, build._legacy_derived(build.fair_mod, sport, out, impact))
     assert block["my_total"] == pytest.approx(47.5 * 0.96)

@@ -49,6 +49,17 @@ test('Collapsed status cannot imply healthy publication, prices or loads without
   assert.match(overview, /Resident quotes stale/); assert.doesNotMatch(overview, />OK</);
   assert.match(f.el.innerHTML, /Mixed generation/);
 });
+test('Paused collection suppresses cadence warnings while keeping pipeline diagnostics', () => {
+  const f = fixture();
+  Object.assign(f.ctx.meta, {
+    collection_paused: true,
+    refresh: {overdue: true, leagues: [{sport: 'nfl', reason: 'NFL board is stale'}]},
+    degradations: [{component: 'weather', severity: 'warn', reason: 'Partial ensemble'}],
+  });
+  f.run('renderStatusbar(meta)');
+  assert.match(f.el.innerHTML, /Partial ensemble/);
+  assert.doesNotMatch(f.el.innerHTML, /Degraded|Refresh overdue|League board stale|NFL board is stale/i);
+});
 test('Repeated updates retain expanded panels and focus; changing diagnostics preserves both expansion levels', () => {
   const f = fixture(); f.run('renderStatusbar(meta)');
   f.details.open = true; f.books.open = true; f.ctx.document.activeElement = f.bookSummary;

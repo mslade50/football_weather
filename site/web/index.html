@@ -6,15 +6,20 @@
 <title>Football Weather Board</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css" />
 <link rel="stylesheet" href="vendor/uPlot.min.css" />
-<link rel="stylesheet" href="styles.css?v=refresh-cadence-1" />
+<link rel="stylesheet" href="styles.css?v=watchlist-1" />
 </head>
 <body>
   <header>
     <h1>Football Weather</h1>
+    <div class="sport-toggle" role="group" aria-label="League">
+      <button type="button" data-league="nfl" aria-pressed="true">NFL</button>
+      <button type="button" data-league="cfb" aria-pressed="false">CFB</button>
+    </div>
+    <div class="snapshot">
+      <span class="updated" id="updated"></span>
+      <span class="nextrun" id="nextrun"></span>
+    </div>
     <span class="event" id="event">—</span>
-    <span class="updated" id="updated"></span>
-    <span class="nextrun" id="nextrun"></span>
-    <span class="chips" id="bookchips"></span>
     <div class="refresh-actions">
       <button class="refreshbtn fast" id="lightrefreshbtn" data-admin-refresh hidden
         title="Refresh enabled Kalshi, NoVig, ProphetX and Polymarket US lines for the selected sport, then rebuild the board">⚡ Refresh exchanges</button>
@@ -23,50 +28,43 @@
     </div>
     <span class="refreshmsg" id="refreshmsg"></span>
   </header>
-  <aside class="banners" aria-label="Collection status">
-    <div class="banner carried">Automatic collection is paused. The board shows the latest published snapshot.</div>
-  </aside>
   <div class="banners" id="banners"></div>
-  <div class="tabs">
+  <nav class="tabs" aria-label="Board views">
+    <button type="button" class="tab active" data-view="table">Table</button>
     <button type="button" class="tab" data-view="map" data-sport="nfl">NFL Map</button>
     <button type="button" class="tab" data-view="map" data-sport="cfb">CFB Map</button>
     <button type="button" class="tab" data-view="signals">Signals</button>
-    <button type="button" class="tab active" data-view="table">Table</button>
     <button type="button" class="tab" data-view="alerts">Alerts</button>
     <button type="button" class="tab" data-view="backtest">Backtest</button>
     <button type="button" class="tab" data-view="status">Status</button>
     <button class="tab" data-view="execution" id="execution-tab" type="button" hidden>Execution</button>
-  </div>
-  <div id="tablemodebar" class="history-toolbar">
-    <label>Table view <select id="tablemode"><option value="live">Current games</option><option value="history">Past weeks</option></select></label>
-  </div>
+  </nav>
+  <details class="filters-drawer" id="filters">
+    <summary>Filters</summary>
+    <div class="controls">
+      <label id="tablemodebar">Table view <select id="tablemode"><option value="live">Current games</option><option value="history">Past weeks</option></select></label>
+      <input id="search" type="search" placeholder="Filter team / stadium…" aria-label="Filter team or stadium" />
+      <select id="week" aria-label="Week"></select>
+      <select id="signal" aria-label="Weather signal severity">
+        <option value="">Severity: all</option>
+        <option value="Very High">Very High</option>
+        <option value="High">High</option>
+        <option value="Mid">Mid</option>
+        <option value="Low">Low</option>
+        <option value="No">No signal</option>
+      </select>
+      <label class="chk show-all"><input type="checkbox" id="showallgames" /> Show all games</label>
+      <button type="button" class="controlbtn presetchip" id="presetchip" style="display:none" title="Clear active signal preset"></button>
+      <select id="mobile-sort" aria-label="Sort within each group"><option value="">Kickoff order</option><option value="weather">Highest wind first</option></select>
+    </div>
+  </details>
   <div id="historybar" class="history-toolbar" style="display:none"></div>
   <div id="historyinfo" class="history-note" style="display:none"></div>
-  <div class="controls">
-    <select id="sport" title="Sport">
-      <option value="nfl">NFL</option>
-      <option value="cfb">CFB</option>
-    </select>
-    <select id="week" title="Week"></select>
-    <select id="signal" title="Weather signal severity filter; use the CFB Wind signal for CFB wind eligibility">
-      <option value="">Severity: all</option>
-      <option value="Very High">Very High</option>
-      <option value="High">High</option>
-      <option value="Mid">Mid</option>
-      <option value="Low">Low</option>
-      <option value="No">No signal</option>
-    </select>
-    <select id="book" title="Reference book columns; discovery is independent of prices"></select>
-    <label class="chk show-all" title="Include quiet, unknown and ineligible upcoming games. Clears signal filters; week and search still apply."><input type="checkbox" id="showallgames" /> Show all games</label>
-    <label class="chk" title="Include watch-tier edges"><input type="checkbox" id="showwatch" checked /> watch edges</label>
-    <label class="chk" title="Show one SPREAD column per book (consensus spread always shown)"><input type="checkbox" id="bookspreads" /> book spreads</label>
-    <input id="search" placeholder="Filter team / stadium…" />
-    <button type="button" class="controlbtn presetchip" id="presetchip" style="display:none" title="Signals preset active — click to clear"></button>
-    <select id="mobile-sort" class="mobile-sort" aria-label="Sort games"><option value="">Kickoff order</option><option value="discovery">Signal first</option></select>
-    <span class="sub" id="rowcount"></span>
-  </div>
   <div class="signalsbar" id="signalsbar" style="display:none"></div>
-  <div class="statusbar" id="statusbar"></div>
+  <div class="watch-summary" id="watch-summary" hidden>
+    <span id="watch-count" role="status"></span>
+    <button type="button" class="controlbtn" id="show-all-action">Show all games</button>
+  </div>
   <p id="loadnotice" class="discovery-note" role="status"></p>
   <div class="wrap" id="tablewrap"><table id="table"><thead></thead><tbody></tbody></table></div>
   <div id="mapwrap" style="display:none">
@@ -74,33 +72,34 @@
     <div id="map"></div>
     <div class="maplegend" id="maplegend"></div>
   </div>
+  <div class="statusbar" id="statusbar"></div>
   <div id="alertswrap" class="view-pane" style="display:none"></div>
   <div id="backtestwrap" class="view-pane" style="display:none"></div>
   <div id="statuswrap" class="view-pane" style="display:none"></div>
   <div id="executionwrap" class="view-pane" style="display:none"></div>
-  <div id="hovercard"></div>
   <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
     <div class="drawer-head">
       <div class="drawer-title" id="drawer-title"></div>
       <button class="controlbtn" id="drawer-close" type="button" title="Close (Esc)">✕</button>
+      <div id="drawer-windy"></div>
     </div>
     <div class="drawer-body" id="drawer-body"></div>
   </aside>
   <script src="vendor/maplibre-gl.js"></script>
   <script src="vendor/uPlot.iife.min.js"></script>
-  <script src="status.js?v=league-stale-1"></script>
+  <script src="status.js?v=watchlist-1"></script>
   <script src="game-status.js"></script>
-  <script src="discovery.js?v=stadium-exchange-1"></script>
-  <script src="table.js?v=stadium-climate-1"></script>
-  <script src="signals.js"></script>
-  <script src="map.js?v=warning-cleanup-2"></script>
+  <script src="discovery.js?v=watchlist-1"></script>
+  <script src="table.js?v=watchlist-1"></script>
+  <script src="signals.js?v=watchlist-1"></script>
+  <script src="map.js?v=watchlist-1"></script>
   <script src="execution-preview.js?v=novig-depth-1"></script>
   <script src="bet-confirmation.js"></script>
-  <script src="stadium-climate.js?v=stadium-climate-2"></script>
-  <script src="drawer.js?v=stadium-climate-1"></script>
+  <script src="stadium-climate.js?v=watchlist-1"></script>
+  <script src="drawer.js?v=watchlist-1"></script>
   <script src="alerts.js"></script>
-  <script src="backtest.js?v=stadium-exchange-1"></script>
+  <script src="backtest.js?v=watchlist-1"></script>
   <script src="history-table.js?v=history-table-3"></script>
-  <script src="app.js?v=stadium-climate-1"></script>
+  <script src="app.js?v=watchlist-1"></script>
 </body>
 </html>

@@ -25,7 +25,7 @@ test('Admin exchange refresh loads its direct correlated result; full refresh di
   };
   try {
     const ctx = vm.createContext({ AbortController, clearTimeout: () => {}, Date, document: { getElementById: id => nodes.get(id), querySelectorAll: () => buttons },
-      setTimeout: () => {}, fetch: async (url, init) => handleFetch(new Request('https://board.example/refresh', {
+      setTimeout: () => {}, setInterval: () => {}, fetch: async (url, init) => handleFetch(new Request('https://board.example/refresh', {
         ...init, headers: { ...init.headers, Authorization: `Basic ${Buffer.from('admin:secret').toString('base64')}` },
       }), env) });
     const source = readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');

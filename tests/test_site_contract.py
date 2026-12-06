@@ -66,9 +66,10 @@ def test_index_references_exist() -> None:
 
 def test_index_has_required_dom_ids() -> None:
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    for el_id in ("event", "updated", "nextrun", "bookchips", "banners", "statusbar", "table", "map",
-                  "maplegend", "drawer", "drawer-body", "drawer-title", "hovercard", "sport", "week",
-                  "signal", "book", "showallgames", "loadnotice", "mapnotice", "search", "refreshbtn", "lightrefreshbtn"):
+    for el_id in ("event", "updated", "nextrun", "banners", "statusbar", "table", "map",
+                  "maplegend", "drawer", "drawer-body", "drawer-title", "week", "signal", "filters",
+                  "showallgames", "watch-summary", "watch-count", "show-all-action", "mobile-sort",
+                  "loadnotice", "mapnotice", "search", "refreshbtn", "lightrefreshbtn"):
         assert f'id="{el_id}"' in html, f"missing #{el_id}"
     toggle = re.search(r'<input[^>]+id="showallgames"[^>]*>', html)
     assert toggle and 'type="checkbox"' in toggle.group()
@@ -96,22 +97,14 @@ def test_gamecard_keys_used_in_js_exist_in_spec(js: str) -> None:
     assert not unknown, f"{js} reads keys not in the GameCard spec: {unknown}"
 
 
-def test_table_consensus_spread_and_book_spreads_toggle() -> None:
-    """Table: consensus SPREAD column (src on hover) + per-book TOTAL columns; per-book SPREAD
-    columns sit behind the #bookspreads checkbox (localStorage, try/catch). Map popup and drawer
-    header show the consensus spread with its src."""
-    html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert 'id="bookspreads"' in html and "book spreads" in html
+def test_watchlist_table_and_consensus_spread_details() -> None:
+    """The watchlist shows five columns. The map and drawer retain consensus spread details."""
     table = (WEB / "table.js").read_text(encoding="utf-8")
-    assert "spread_src" in table and 'getElementById("bookspreads")' in table
-    assert "localStorage" in table and "try {" in table and "catch" in table
-    for fn in ("function setupTableControls", "function consensusSpreadCell", "function consensusTotalCell",
-               "function bookSpreadCell", "function bookTotalCell"):
-        assert fn in table, fn
+    columns = re.search(r"const TABLE_COLUMNS = \[(.*?)\n\];", table, re.S)
+    assert columns and re.findall(r'^  \["([^"]+)"', columns[1], re.M) == [
+        "Matchup", "Weather", "BetOnline total", "Best exchange totals", "Stadium tools",
+    ]
     assert "function totalBaselineLabel" in table and "first seen (after T−6d)" in table
-    assert "withSpreads" in table and "BOOK_SPREADS" in table
-    app = (WEB / "app.js").read_text(encoding="utf-8")
-    assert "setupTableControls()" in app
     for js in ("map.js", "drawer.js"):
         assert "spread_src" in (WEB / js).read_text(encoding="utf-8"), js
     assert "Total baseline" in (WEB / "drawer.js").read_text(encoding="utf-8")
@@ -137,7 +130,7 @@ def test_signals_view_wiring() -> None:
     assert 'record.flags' in sig
     assert 'computeFlags' not in sig
     assert "CFB Wind eligibility:" in sig and "Severity tiers are extra." in sig
-    assert "title=\"Weather signal severity filter" in html and ">No signal</option>" in html
+    assert 'aria-label="Weather signal severity"' in html and ">No signal</option>" in html
     app = (WEB / "app.js").read_text(encoding="utf-8")
     assert 'short === "No" ? "No signal" : short' in app
     assert "renderSignals()" in app
@@ -218,8 +211,8 @@ def test_backtest_tab_renders_legacy_sheet_until_first_grading() -> None:
 
 
 def test_backtest_hover_record_roi_lookup_wired() -> None:
-    """Hover Record / ROI by first-match bucket on the map popup, the table total cell and the drawer."""
-    for js in ("map.js", "table.js", "drawer.js"):
+    """Show Record / ROI by first-match bucket in the map popup and drawer."""
+    for js in ("map.js", "drawer.js"):
         src = (WEB / js).read_text(encoding="utf-8")
         assert "backtestHover(g)" in src, js
     drawer = (WEB / "drawer.js").read_text(encoding="utf-8")

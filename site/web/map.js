@@ -49,8 +49,6 @@ function ensureMap() {
 
 // ── per-marker geometry ───────────────────────────────────────────────────
 function markerRadius(g) {
-  const be = STATE.minEdge != null || STATE.book ? bestEdge(g, null, STATE.book || null) : null;
-  if (be && isNum(be.edge_pts)) return Math.max(6, Math.min(26, 6 + Math.abs(be.edge_pts) * 5));
   const s = severitySize(g);
   if (s != null) return Math.max(6, Math.min(26, 5 + s * 0.42));   // 7..50 → ~8..26 px
   const v1 = g.impact && g.impact.v1;
@@ -164,11 +162,7 @@ function listCaption(g) {
 function popupHtml(g) {
   const wx = g.weather || {}, st = g.stadium || {}, c = g.consensus || {};
   const v1 = (g.impact && g.impact.v1) || {}, v2 = g.impact && g.impact.v2;
-  const be = bestEdge(g);
-  const flags = gameFlags(g);
   const row = (t, o) => `<div class="hc-li"><span class="t">${esc(t)}</span><span>${o}</span></div>`;
-  const pp = isNum(wx.precip_prob) ? ` (${Math.round(Number(wx.precip_prob) * (wx.precip_prob <= 1 ? 100 : 1))}%)` : "";
-  const band = isNum(wx.wind_p10) && isNum(wx.wind_p90) ? ` <span class="sub">${fmtNum(wx.wind_p10, 0)}–${fmtNum(wx.wind_p90, 0)}</span>` : "";
   const proc = g.process || {};
   const cross = isNum(proc.cross_mph) ? proc.cross_mph : null;
   const head = isNum(proc.head_mph) ? proc.head_mph : null;
@@ -182,23 +176,19 @@ function popupHtml(g) {
   // lead_hours is the original fetch's; a retained or aged point is not that many hours out now.
   const src = wx.source || isNum(wx.lead_hours) ? row("Source", `${esc(wx.source || "—")}${stale ? (wx.retained ? " · retained" : " · aged") : isNum(wx.lead_hours) ? ` · ${Math.round(Number(wx.lead_hours))}h out` : ""}`) : "";
   return `<div class="popup">
-    <div class="hc-h">${esc(gameLabel(g))} <span class="sub">${esc(kickoffLabel(g))}</span></div>
-    ${row("Discovery", discoveryHtml(g))}
+    <div class="hc-h">${esc(gameLabel(g))} ${watchBadge(g)}<br><span class="sub">${esc(kickoffLabel(g))}</span></div>
+    ${boardWeatherHtml(g)}
+    ${coordinateControl(g, "map")}
     ${weatherCoverageHtml(g) ? row("Coverage", weatherCoverageHtml(g)) : ""}
-    ${row("Signal", `${signalPill(g.signal, g)}${flags.length ? " " + esc(flags.join(", ")) : ""}`)}
-    ${wxRow("Wind", `${fmtNum(wx.wind_fg, 1)} mph ${esc(wx.wind_dir_fg || "")}${band}`)}
     ${wxRow("Gust", `${fmtNum(wx.gust_fg, 0)} mph`)}
     ${comp}
     ${priceMove}
-    ${wxRow("Temp", `${fmtNum(wx.temp_fg, 0)} °F`)}
-    ${wxRow("Rain", `${fmtNum(wx.rain_fg, 1)} mm${pp}`)}
     ${row("Impact", isDome(g) ? "dome" : `${fmtNum(v1.gs_fg_pct, 1)}% / away ${fmtNum(v1.away_fg_pct, 1)}%`)}
     ${v2 && !isDome(g) ? row("Impact v2", `${fmtNum(v2.gs_fg_pct, 1)}% / away ${fmtNum(v2.away_fg_pct, 1)}%`) : ""}
     <div ${pricingStatusAttrs(g)}>${row("Total", `${fmtTotal(c.total_open)} → ${fmtTotal(c.total_now)}`)}
     ${row("Spread", `${fmtLine(c.spread_open)} → ${fmtLine(c.spread_now)}${c.spread_src ? ` <span class="sub">(${esc(c.spread_src)})</span>` : ""}`)}
     ${pricingStatusLines(g).map(([label, value]) => row(label, esc(value))).join("")}</div>
     ${row("Location", `${esc(st.name || "")}${isNum(st.orient_deg) ? ` <span class="sub">axis ${Math.round(Number(st.orient_deg))}°</span>` : ""}`)}
-    ${row("Coordinates", coordinateControl(g))}
     ${row("Roof", esc(st.roof_state || st.roof_type || "Unknown"))}
     ${row("Exchange under", exchangeOfferHtml(g))}
     ${row("Volatility", `${esc(st.wind_vol_static || "—")}${isNum(wx.wind_vol_fc) ? ` · fc ${fmtNum(wx.wind_vol_fc, 1)}` : ""}${conf != null ? ` · conf ${conf.toFixed(2)}` : ""}`)}
@@ -222,7 +212,6 @@ function renderLegend(rows) {
   const tiers = STATE.sport === "cfb"
     ? ["Very High", "High", "Mid", "Low (Wind)", "Low (Rain)", "Low (Temp)", "No"]
     : ["High", "Mid", "Low", "No"];
-  const domes = rows.filter(isDome).length;
   const hasVectors = rows.some((g) => (g.weather && isNum(g.weather.wind_dir_deg)) || (g.stadium && isNum(g.stadium.orient_deg)));
   const hasConf = rows.some((g) => gameConfidence(g) != null);
   const fillRows = preset
@@ -231,7 +220,7 @@ function renderLegend(rows) {
   el.innerHTML = fillRows
     + (rows.some(g => !decisionEligible(g)) ? '<div class="lg"><span class="dot" style="background:#8b949e"></span>Ineligible</div>' : "")
     + `<div class="lg"><span class="dot" style="background:#ffd79a"></span>Near signal = screening margin, not a probability</div>`
-    + `<div class="lg sub">size = impact${STATE.minEdge != null || STATE.book ? " (edge mode)" : ""}</div>`
+    + '<div class="lg sub">Marker size reflects impact</div>'
     + (hasVectors ? `<div class="lg sub"><svg width="14" height="14" viewBox="-7 -7 14 14"><line class="axis" x1="0" y1="-6" x2="0" y2="6"/></svg>field axis · <svg width="14" height="14" viewBox="-7 -7 14 14"><g class="arrow"><line x1="0" y1="5" x2="0" y2="-2"/><polygon points="0,-6 -3,-1 3,-1"/></g></svg>wind (to) ∝ mph</div>` : "")
     + `<div class="lg-ctl">
         <label class="chk" title="Marker opacity: forecast confidence (v2 conf / edge confidence) or the static stadium wind-volatility bucket">
@@ -287,7 +276,7 @@ function placeMarkers() {
       if (MAP.popup) MAP.popup.remove();
       MAP.popupGame = null;
       MAP.popup = new maplibregl.Popup({maxWidth: "320px"}).setLngLat(lngLat)
-        .setHTML(`<div class="popup"><b>${esc(g.stadium.name || "Stadium")} · ${items.length} events</b>${items.map(item => `<p><button type="button" class="open controlbtn" data-game="${esc(item.game_id)}">${esc(gameLabel(item))}</button><span class="sub">${esc(kickoffLabel(item))} · ${esc(discoveryState(item).label)}</span></p>`).join("")}</div>`).addTo(map);
+        .setHTML(`<div class="popup"><b>${esc(g.stadium.name || "Stadium")} · ${items.length} events</b>${coordinateControl(g, "map")}${items.map(item => `<p><button type="button" class="open controlbtn" data-game="${esc(item.game_id)}">${esc(gameLabel(item))}</button><span class="sub">${esc(kickoffLabel(item))} · ${esc(discoveryState(item).label)}</span></p>`).join("")}</div>`).addTo(map);
       MAP.popup.getElement().querySelectorAll(".open").forEach(button => button.addEventListener("click", () => openDrawer(button.dataset.game)));
     });
     MAP.markers.push(new maplibregl.Marker({element: el}).setLngLat(lngLat).addTo(map));
@@ -317,13 +306,21 @@ function renderMap(rows) {
     document.getElementById("map").innerHTML = '<div class="empty">MapLibre failed to load (vendor/maplibre-gl.js missing?)</div>';
     return;
   }
+  if (MAP.sport === STATE.sport && MAP.renderedRows?.length === rows.length
+      && rows.every((g, i) => g === MAP.renderedRows[i]) && MAP.preset === STATE.preset) {
+    map.resize();
+    return;
+  }
+  const nextRows = rows.filter(g => upcomingGame(g) && (showAllBoardGames(STATE) || publishedDecision(g)?.discovery_state !== "ineligible") && stadiumCoordinates(g));
+  MAP.renderedRows = rows;
+  MAP.preset = STATE.preset;
   if (MAP.sport !== STATE.sport) {
     const v = SPORT_VIEW[STATE.sport] || SPORT_VIEW.nfl;
     map.jumpTo({ center: v.center, zoom: v.zoom });
     MAP.sport = STATE.sport;
   }
   renderLegend(rows);
-  MAP.rows = rows.filter(g => upcomingGame(g) && (showAllBoardGames(STATE) || publishedDecision(g)?.discovery_state !== "ineligible") && stadiumCoordinates(g));
+  MAP.rows = nextRows;
   if (MAP.popup && MAP.popupGame) {
     const g = MAP.rows.find(row => row.game_id === MAP.popupGame);
     if (!g) { MAP.popup.remove(); MAP.popup = null; MAP.popupGame = null; }
@@ -339,14 +336,14 @@ function renderMap(rows) {
   const viewportKey = MAP.rows.map(g => `${g.game_id}:${stadiumCoordinates(g)}`).join("|");
   if (MAP.popup && !MAP.popupGame && viewportKey !== MAP.viewportKey) { MAP.popup.remove(); MAP.popup = null; }
   if (MAP.rows.length && viewportKey !== MAP.viewportKey) {
-    MAP.viewportKey = viewportKey;
     const lons = MAP.rows.map(g => g.stadium.lon), lats = MAP.rows.map(g => g.stadium.lat);
     const west = Math.min(...lons), east = Math.max(...lons), south = Math.min(...lats), north = Math.max(...lats);
     map.resize();
     if (west === east && south === north) map.jumpTo({center: [west, south], zoom: 5.5});
     else map.fitBounds([[west, south], [east, north]], {padding: 50, maxZoom: 5.5, duration: 0});
   }
+  MAP.viewportKey = viewportKey;
   placeMarkers();
   // container was display:none while on the table tab → force a size recompute
-  setTimeout(() => { map.resize(); if (MAP.map.getZoom() < CLUSTER_ZOOM) placeMarkers(); }, 0);
+  map.resize();
 }

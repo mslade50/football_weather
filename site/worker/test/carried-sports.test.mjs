@@ -12,7 +12,6 @@ function load() {
   const app = readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
   vm.runInContext(app.replace(/\nboot\(\);\s*$/, ''), ctx);
   vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/status.js', import.meta.url), 'utf8'), ctx);
-  vm.runInContext('renderBookChips = () => {};', ctx);
   return { ctx, nodes };
 }
 
@@ -35,7 +34,7 @@ test('Each carried sport says it was kept and when weather and prices were last 
   assert.match(banner.innerHTML, /Weather and prices were last refreshed 10\/17, 8:59 AM EDT/);
   assert.doesNotMatch(banner.innerHTML, /12:00 PM|4:00 PM|16:00/);
   assert.match(banner.innerHTML, /20261017T125948Z-gh39034528962-1-pw/);
-  assert.equal(nodes.get('updated').textContent, 'Updated 10/17, 12:00 PM EDT');
+  assert.match(nodes.get('updated').textContent, /^Snapshot Sat 10\/17 12:00 PM ET/);
   assert.match(nodes.get('updated').title, /8:59 AM EDT/);
 });
 

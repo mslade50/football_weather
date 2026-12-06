@@ -41,7 +41,7 @@ test('Direct refresh correlates request, preserves publication/model/source cloc
   assert.equal(quote.quote_observed_at, '2020-01-01T00:00:00Z');
   assert.ok(Date.parse(quote.fetched_at) >= Date.parse(req.requested_at));
   assert.ok(Date.parse(result.completed_at) >= Date.parse(req.requested_at));
-  const ctx = vm.createContext({ Date, payload: result, request: { id: req.request_id, sport: req.sport,
+  const ctx = vm.createContext({ Date, setInterval() {}, payload: result, request: { id: req.request_id, sport: req.sport,
     scope: 'exchanges', started: Date.parse(req.requested_at) }, document: { getElementById: () => null } });
   vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8').replace(/\nboot\(\);\s*$/, ''), ctx);
   vm.runInContext('render = () => {}', ctx);

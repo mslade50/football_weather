@@ -29,6 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from pipeline.contracts import Edge, GameLine
@@ -323,8 +324,22 @@ def _pricing_lines(lines: Iterable[GameLine], now: datetime | None = None) -> li
     return kept
 
 
+def filter_exchange_total_outliers(lines: list[GameLine], now: datetime | None = None) -> list[GameLine]:
+    """Exclude exchange ladder rungs more than eight points from the sportsbook main total."""
+    sportsbook_totals: dict[str, float] = {}
+    for row in _pricing_lines(lines, now):
+        if row.market == "total" and row.is_main and row.book not in EXCHANGE_BOOKS and row.line is not None:
+            sportsbook_totals.setdefault(row.book, row.line)
+    if not sportsbook_totals:
+        return lines
+    anchor = sportsbook_totals["betonline"] if "betonline" in sportsbook_totals else median(sportsbook_totals.values())
+    return [row for row in lines if row.market != "total" or row.book not in EXCHANGE_BOOKS
+            or row.line is None or abs(row.line - anchor) <= 8.0]
+
+
 def consensus(sport: str, lines: Iterable[GameLine], market: str, now: datetime | None = None) -> Consensus:
-    per_book = main_lines(_pricing_lines(lines, now), market)
+    rows = _pricing_lines(lines, now)
+    per_book = main_lines(filter_exchange_total_outliers(rows) if market == "total" else rows, market)
     primary = _PRIMARY_SIDE[market]
     nums: list[float] = []
     wts: list[float] = []
@@ -499,7 +514,7 @@ def evaluate_game(
     model_version: str = C.MODEL_VERSION_V1,
     now: datetime | None = None,
 ) -> GameFair:
-    rows = _pricing_lines((gl for gl in lines if gl.game_id == game_id), now)
+    rows = filter_exchange_total_outliers(_pricing_lines((gl for gl in lines if gl.game_id == game_id), now))
     cons = {m: consensus(sport, rows, m, now) for m in ("total", "spread")}
     fairs = {m: fair_line(m, cons[m], gs_fg_pct, away_fg_pct) for m in ("total", "spread")}
     conf = confidence(wind_vol_fc, model_disagreement, lead_hours, wind_vol_static)

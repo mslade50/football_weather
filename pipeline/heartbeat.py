@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from typing import Any
 
@@ -45,6 +46,8 @@ def assess(raw: Any, now: datetime, previous: Any = None, *, readable: bool = Tr
         if (now - since).total_seconds() > HEARTBEAT_STALE_HOURS * 3600:
             status = "stale"
             reason = f"No usable heartbeat observed since {utc_iso(since)}"
+    if os.environ.get("FOOTBALL_COLLECTION_PAUSED") == "1":
+        status, reason, since = "paused", "Automatic collection is paused", None
     return {
         "status": status, "ts": utc_iso(tick) if tick else None,
         "age_hours": age, "threshold_hours": HEARTBEAT_STALE_HOURS,

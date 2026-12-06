@@ -29,18 +29,20 @@ test("health UI labels warning-only weather and thin books as degraded", () => {
   vm.runInContext("renderStatusbar(meta)", context);
   assert.match(el.innerHTML, /Degraded/);
 });
-test("an open drawer updates its title when a new snapshot has no consensus", () => {
-  const title = {innerHTML: ""};
-  const context = vm.createContext({document: {getElementById: () => title}, esc: String,
-    gameLabel: () => "Game", signalPill: () => "", kickoffLabel: () => "Kickoff",
-    isNum: v => v != null && Number.isFinite(v), fmtLine: String, fmtTotal: String});
-  vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL("../../web/drawer.js", import.meta.url), "utf8"), context);
-  context.game = {sport: "nfl", week: 5, consensus: {spread_now: 3, total_now: 48}};
+test("drawer title changes games and keeps a same-venue copy control intact", () => {
+  let updates = 0;
+  const title = {}, windy = {dataset: {}, set innerHTML(value) { updates++; }};
+  const context = vm.createContext({document: {getElementById: id => id === "drawer-title" ? title : windy}, esc: String,
+    gameLabel: game => game.name, watchBadge: () => "", kickoffLabel: () => "Kickoff",
+    windyCoords: game => game.coords, coordinateControl: () => "Windy"});
+  vm.runInContext(readFileSync(new URL("../../web/drawer.js", import.meta.url), "utf8"), context);
+  context.game = {name: "Home", coords: "40.0000, -80.0000"};
+  vm.runInContext("renderDrawerTitle(game); renderDrawerTitle(game)", context);
+  assert.equal(updates, 1);
+  context.game = {name: "Away", coords: "41.0000, -81.0000"};
   vm.runInContext("renderDrawerTitle(game)", context);
-  assert.match(title.innerHTML, /spread 3.*total 48/);
-  context.game.consensus = {spread_now: null, total_now: null};
-  vm.runInContext("renderDrawerTitle(game)", context);
-  assert.doesNotMatch(title.innerHTML, /spread 3|total 48/);
+  assert.match(title.innerHTML, /Away/);
+  assert.equal(updates, 2);
 });
 function environment() {
   const data = new Map();

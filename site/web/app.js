@@ -1,6 +1,6 @@
 "use strict";
 /*
- * Football Weather board — app shell (fetch / poll / sort / filter / hover / auth / refresh).
+ * Football Weather board — app shell (fetch / poll / sort / filter / auth / refresh).
  * Adapted from golf_scraping/board/web/app.js. Views live in table.js / map.js / drawer.js /
  * status.js; this file owns STATE, DATA and the boot sequence.
  *
@@ -49,7 +49,7 @@
  *   fallback /api/alerts → {ok, rows}.
  * /data/backtest.json → Backtest tab (backtest.js): {run_id, generated_at, postmortem {latest, season}, grid [bucket rows],
  *   stadium_results [..], games [matched games], clv {weeks, by_tier, by_league, by_book, by_model {v1, v2}}}; backtestHover(g) feeds the
- *   Record / ROI lines on the map popup, table hover and drawer via first-match bucket lookup.
+ *   Record / ROI lines on the map popup and drawer via first-match bucket lookup.
  * /data/status.json → Status tab (status.js): {run_id, last_updated, season, week, git_sha, model_version,
  *   next_run_eta, stage_timings {stage: s}, books {..}, degradations [..], unresolved_names [..],
  *   heartbeat {ts, ..}, runs [last 20 D1 runs rows]}; fallback /api/status.
@@ -60,18 +60,15 @@ const DATA = { meta: {}, games: { nfl: [], cfb: [] }, history: null };
 let QUOTES = null, RAW_META = {}, RAW_GAMES = {nfl: [], cfb: []};
 let RESIDENT = null;
 const LOAD_ERRORS = {};
-let OFFER_EXPIRY_TIMER;
+let OFFER_EXPIRY_TIMER, META_POLL;
 const STATE = {
   view: "table", sport: "nfl", week: null, sort: null, dir: -1, q: "",
-  signal: "", book: "", minEdge: null, showDomes: false, showWatch: true, game: null, focus: "candidates", showAllGames: false,
+  signal: "", game: null, focus: "candidates", showAllGames: false,
   preset: null,   // Signals preset id (signals.js PRESETS) — filters Table + maps while set
   tableMode: "live", executionGame: null,
 };
 let IS_ADMIN = false;
 let BOOKS = [];
-let LAST_UPDATED = null;
-let HOVER = {};
-let HK = 0;
 
 const BOOK_LABELS = {
   pinnacle: "Pinnacle", fanduel: "FanDuel", draftkings: "DraftKings", betonline: "BetOnline",
@@ -80,7 +77,7 @@ const BOOK_LABELS = {
 const bookLabel = (b) => BOOK_LABELS[b] || b;
 
 const TIER_COLORS = {
-  "No": "#2ea043", "Low (Wind)": "#2f81f7", "Low": "#2f81f7", "Low (Rain)": "#d0d7de",
+  "No": "#8b949e", "Low (Wind)": "#2f81f7", "Low": "#2f81f7", "Low (Rain)": "#d0d7de",
   "Low (Temp)": "#e5484d", "Mid": "#f0883e", "High": "#a371f7", "Very High": "#8b0000",
 };
 const FLAG_COLORS = { "CFB Wind": "#a371f7", "NFL Wind": "#2f81f7", "Heat": "#e5484d", "Alt+Heat": "#8b4513" };
@@ -88,7 +85,7 @@ const CSS_COLOR = { green: "#2ea043", blue: "#2f81f7", black: "#d0d7de", red: "#
   purple: "#a371f7", darkred: "#8b0000", saddlebrown: "#8b4513" };
 
 function signalColor(sig) {
-  if (!sig) return TIER_COLORS.No;
+  if (!sig || sig.color === "green") return TIER_COLORS.No;
   if (sig.color && CSS_COLOR[sig.color]) return CSS_COLOR[sig.color];
   if (sig.color && /^#/.test(sig.color)) return sig.color;
   return TIER_COLORS[signalLabel(sig)] || TIER_COLORS.No;
@@ -151,8 +148,7 @@ function isDome(g) {
   return g.stadium && g.stadium.roof_type === "dome";
 }
 function edgesOf(g) {
-  const es = (g.fair && g.fair.edges) || [];
-  return es.filter((e) => STATE.showWatch || (e.tier !== "watch" && e.tier !== "none"));
+  return g.fair?.edges || [];
 }
 function bestEdge(g, market = null, book = null) {
   let best = null;
@@ -174,10 +170,6 @@ function edgeAt(g, book, market) {
 function currentGames() {
   return filterDiscovery(DATA.games[STATE.sport] || [], STATE,
     typeof activePreset === "function" ? activePreset() : null);
-}
-function gamesForSport(sport) {
-  return (DATA.games[sport] || []).filter((g) => STATE.week == null || String(g.week) === String(STATE.week)
-    || sport !== STATE.sport);
 }
 function findGame(id) {
   for (const s of ["nfl", "cfb"]) {
@@ -202,8 +194,6 @@ function readHash() {
   if (params.get("week")) STATE.week = params.get("week");
   if (params.get("game")) STATE.game = params.get("game");
   if (params.get("signal")) STATE.signal = params.get("signal");
-  if (params.get("book")) STATE.book = params.get("book");
-  if (params.get("minEdge")) STATE.minEdge = parseFloat(params.get("minEdge"));
   STATE.focus = "candidates";
   STATE.showAllGames = params.get("all_games") === "1" || params.get("focus") === "all";
   STATE.q = params.get("q") || "";
@@ -219,8 +209,6 @@ function writeHash() {
   if (STATE.game) params.set("game", STATE.game);
   if (STATE.executionGame) params.set("execution_game", STATE.executionGame);
   if (STATE.signal) params.set("signal", STATE.signal);
-  if (STATE.book) params.set("book", STATE.book);
-  if (STATE.minEdge != null) params.set("minEdge", STATE.minEdge);
   if (STATE.showAllGames) params.set("all_games", "1");
   if (STATE.q) params.set("q", STATE.q);
   if (STATE.preset) params.set("preset", STATE.preset);
@@ -243,21 +231,21 @@ function render() {
   }
   if (QUOTES) {
     DATA.meta = RAW_META;
-    for (const sport of ["nfl", "cfb"]) DATA.games[sport] = RAW_GAMES[sport];
-    renderHeader(DATA.meta); renderBanners(DATA.meta); renderStatusbar(DATA.meta);
+    paintBoardStatus();
   }
   if (STATE.view === "execution" && !IS_ADMIN) STATE.view = "table";
-  HOVER = {}; HK = 0;
   document.querySelectorAll(".tab").forEach((t) => {
     const active = t.dataset.view === STATE.view && (t.dataset.view !== "map" || t.dataset.sport === STATE.sport);
     t.classList.toggle("active", active);
+    if (active) t.setAttribute("aria-current", "page");
+    else t.removeAttribute("aria-current");
   });
-  document.getElementById("sport").value = STATE.sport;
+  document.querySelectorAll("[data-league]").forEach(t => t.setAttribute("aria-pressed", t.dataset.league === STATE.sport));
   const showAll = document.getElementById("showallgames");
   if (showAll) { showAll.checked = STATE.showAllGames; if (showAll.parentElement) showAll.parentElement.hidden = !["table", "map"].includes(STATE.view) || STATE.tableMode === "history" && STATE.view === "table"; }
   document.getElementById("signal").value = STATE.signal;
   const mobileSort = document.getElementById("mobile-sort");
-  if (mobileSort) mobileSort.value = STATE.sort === "discovery" ? "discovery" : "";
+  if (mobileSort) mobileSort.value = STATE.sort === "weather" ? "weather" : "";
   const search = document.getElementById("search");
   if (document.activeElement !== search && search.value !== STATE.q) search.value = STATE.q;
   const view = STATE.view;
@@ -270,7 +258,9 @@ function render() {
   document.getElementById("historyinfo").style.display = isHistorical ? "" : "none";
   document.getElementById("statusbar").style.display = "";
   const isGames = !isAlerts && !isStatus && !isBacktest && !isExecution;
-  document.getElementById("tablewrap").style.display = isGames && !isMap ? "" : "none";
+  const tableWrap = document.getElementById("tablewrap");
+  tableWrap.style.display = isGames && !isMap ? "" : "none";
+  tableWrap.classList.toggle("watch-table", !isHistorical);
   document.getElementById("mapwrap").style.display = isMap ? "" : "none";
   document.getElementById("signalsbar").style.display = isSignals ? "" : "none";
   document.getElementById("alertswrap").style.display = isAlerts ? "" : "none";
@@ -279,8 +269,10 @@ function render() {
   document.getElementById("statuswrap").style.display = isStatus ? "" : "none";
   document.getElementById("executionwrap").style.display = isExecution ? "" : "none";
   if (isExecution) closeDrawer();
-  const ctl = document.querySelector(".controls:not(.alertctl)");
-  if (ctl) ctl.style.display = isGames && !isHistorical ? "" : "none";
+  document.getElementById("filters").hidden = !isGames;
+  for (const id of ["week", "signal", "search", "mobile-sort"])
+    document.getElementById(id).hidden = isHistorical || id === "mobile-sort" && isMap;
+  renderWatchSummary(!isMap && !isSignals && isGames && !isHistorical);
   const pc = document.getElementById("presetchip");
   if (pc) {
     const preset = typeof activePreset === "function" ? activePreset() : null;
@@ -295,36 +287,65 @@ function render() {
   if (isSignals) { renderSignals(); return; }
   if (isHistorical) { renderHistoricalTable(); return; }
   const rows = currentGames();
-  document.getElementById("rowcount").textContent = rows.length ? `${rows.length} games` : "";
   if (isMap) renderMap(rows); else renderTable(rows);
 }
 function switchView(view, sport) {
   STATE.view = view;
-  if (sport) STATE.sport = sport;
+  if (sport && sport !== STATE.sport) { STATE.sport = sport; STATE.week = null; }
   STATE.sort = null;
   populateWeeks();
   render();
 }
+function selectedUpcomingGames() {
+  return (DATA.games[STATE.sport] || []).filter(g =>
+    (STATE.week == null || String(g.week) === String(STATE.week)) && upcomingGame(g));
+}
+function renderWatchSummary(visible) {
+  const summary = document.getElementById("watch-summary");
+  const available = visible && DATA.meta.run_id && !LOAD_ERRORS.meta && !LOAD_ERRORS[STATE.sport];
+  const games = available ? selectedUpcomingGames() : [];
+  const openAir = games.filter(g => {
+    const decision = publishedDecision(g);
+    return decision && !decision.ineligible_reasons?.some(reason => ["indoor", "closed_roof", "roof_unconfirmed"].includes(reason));
+  });
+  const quiet = available && games.every(g => publishedDecision(g))
+    && !openAir.some(g => ["signal", "near"].includes(g.process.discovery_state));
+  summary.hidden = !quiet;
+  if (quiet) {
+    const count = openAir.length;
+    document.getElementById("watch-count").textContent = `All quiet: 0 flags, 0 watches across ${count} upcoming open-air ${count === 1 ? "game" : "games"}`;
+    document.getElementById("show-all-action").hidden = STATE.showAllGames;
+  }
+}
 function setupShowAllGames() {
   const toggle = document.getElementById("showallgames");
-  if (toggle) toggle.addEventListener("change", e => {
-    STATE.showAllGames = e.target.checked;
+  function setShowAll(value) {
+    STATE.showAllGames = value;
     STATE.focus = "candidates";
     if (STATE.showAllGames) { STATE.signal = ""; STATE.preset = null; }
     render();
+  }
+  toggle.addEventListener("change", e => setShowAll(e.target.checked));
+  document.getElementById("show-all-action").addEventListener("click", () => {
+    setShowAll(true);
+    document.querySelector(".game-detail")?.focus();
   });
 }
 function setSport(sport) {
+  if (sport === STATE.sport) return;
   STATE.sport = sport; STATE.week = null; STATE.sort = null;
   populateWeeks();
   render();
+}
+function leagueWeek(meta, sport) {
+  const week = meta?.weeks?.[sport];
+  return (Array.isArray(week) ? week[0] : week) ?? meta?.week;
 }
 // Default week for a sport: meta.weeks[sport] (number, or array -> first entry) if that week has games,
 // else the week of the earliest game not yet kicked off, else the last week. Pure; weeksList is sorted.
 function pickDefaultWeek(weeksList, games, meta, sport, now = Date.now()) {
   if (!weeksList.length) return null;
-  let mw = meta && meta.weeks ? meta.weeks[sport] : null;
-  if (Array.isArray(mw)) mw = mw[0];
+  const mw = leagueWeek(meta, sport);
   if (mw != null && weeksList.map(String).includes(String(mw))) return String(mw);
   let best = null;
   for (const g of games || []) {
@@ -344,48 +365,10 @@ function populateWeeks() {
   if (STATE.week != null) sel.value = String(STATE.week);
   sel.style.display = weeks.length > 1 ? "" : "none";
 }
-function populateBooks() {
-  const sel = document.getElementById("book");
-  sel.innerHTML = `<option value="">Book: all</option>` + BOOKS.map((b) => `<option value="${b}">${esc(bookLabel(b))}</option>`).join("");
-  sel.value = BOOKS.includes(STATE.book) ? STATE.book : "";
-}
-
 function setupSearch() {
   document.getElementById("search").addEventListener("input", (e) => { STATE.q = e.target.value; render(); });
 }
 
-// ── hover card ────────────────────────────────────────────────────────────
-function hoverHtml(d) {
-  let out = "";
-  if (d.label) out += `<div class="hc-h">${esc(d.label)}</div>`;
-  if (d.lines && d.lines.length) {
-    out += `<div class="hc-list">` + d.lines.map(([t, o]) =>
-      `<div class="hc-li"><span class="t">${esc(t)}</span><span class="o">${o}</span></div>`).join("") + `</div>`;
-  }
-  if (d.more) out += `<div class="hc-more">${esc(d.more)}</div>`;
-  return out;
-}
-function setupHover() {
-  const card = document.getElementById("hovercard");
-  const tbody = document.querySelector("#table tbody");
-  tbody.addEventListener("mouseover", (e) => {
-    const td = e.target.closest("td[data-hk]");
-    if (!td) return;
-    const d = HOVER[td.dataset.hk];
-    if (!d) return;
-    card.innerHTML = hoverHtml(d);
-    card.style.display = "block";
-    const r = td.getBoundingClientRect();
-    const cw = card.offsetWidth || 150, ch = card.offsetHeight || 60;
-    card.style.left = Math.max(6, Math.min(window.innerWidth - cw - 8, r.left)) + "px";
-    card.style.top = (r.bottom + 6 + ch > window.innerHeight && r.top - ch - 6 > 0 ? r.top - ch - 6 : r.bottom + 6) + "px";
-  });
-  tbody.addEventListener("mouseout", (e) => {
-    if (e.target.closest("td[data-hk]")) card.style.display = "none";
-  });
-}
-
-// ── fetch helpers ─────────────────────────────────────────────────────────
 async function fetchJson(url, options = {}) {
   const r = await fetch(url, { credentials: "same-origin", ...options });
   if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
@@ -414,12 +397,13 @@ function refreshMatches(payload, request) {
 function applyRefresh(payload, request) {
   if (!refreshMatches(payload, request) || !payload.meta?.run_id || !payload.games) return false;
   const games = acceptGames(payload.games, payload.meta);
-  RAW_META = payload.meta;
+  RAW_META = {...payload.meta, collection_paused: payload.meta.collection_paused ?? RAW_META.collection_paused};
   RAW_GAMES[request.sport] = games;
   const other = request.sport === "nfl" ? "cfb" : "nfl";
   if (RAW_GAMES[other].some(g => g.run_id !== payload.meta.run_id)) LOAD_ERRORS[other] = "Retained sport snapshot is from an older publication";
   delete LOAD_ERRORS.meta; delete LOAD_ERRORS[request.sport];
-  LAST_UPDATED = payload.meta.last_updated || LAST_UPDATED;
+  updateGameOverlay();
+  startMetaPoll();
   render();
   if (STATE.game && !document.getElementById("drawer").hidden) refreshDrawerQuotes();
   return true;
@@ -479,29 +463,65 @@ function pollForNewData(request, reenable, msg) {
   };
   poll();
 }
-// Background poll: every 5 min check meta.json; if a new run landed, reload quietly.
+function boardStamp(meta) {
+  const resident = meta.resident;
+  return JSON.stringify([meta.run_id, meta.live_quotes ?? null, resident?.owner_id, resident?.sequence, resident?.status, resident?.fresh_games]);
+}
+
+function updateGameOverlay() {
+  for (const sport of ["nfl", "cfb"])
+    DATA.games[sport] = RESIDENT ? RAW_GAMES[sport].map(g => RESIDENT.mergeResidentCard(g, RAW_META.resident)) : RAW_GAMES[sport];
+}
+
+function paintBoardStatus() {
+  renderHeader(DATA.meta);
+  renderBanners(DATA.meta);
+  renderStatusbar(DATA.meta);
+}
+
+async function pollBoard() {
+  const base = RAW_META;
+  const meta = await fetchJson("data/meta.json?t=" + Date.now());
+  if (base !== RAW_META || !meta?.run_id) return;
+  if (meta.run_id !== base.run_id) {
+    if (STATE.view !== "execution" && document.getElementById("drawer").hidden) {
+      location.reload();
+      return;
+    }
+    if (!LOAD_ERRORS.meta) {
+      LOAD_ERRORS.meta = "A newer publication is available. Reload to refresh this game and its model.";
+      VERIFIED_OFFERS.clear();
+      if (STATE.game) {
+        cancelStakeCheck(STATE.game, "Publication changed. Reload before checking this game.");
+        refreshDrawerQuotes();
+      }
+    }
+    RAW_META = {...base, collection_paused: meta.collection_paused};
+    DATA.meta = RAW_META;
+    paintBoardStatus();
+  } else {
+    RAW_META = meta;
+    DATA.meta = meta;
+    if (boardStamp(base) !== boardStamp(meta)) {
+      updateGameOverlay();
+      render();
+      if (STATE.game && !document.getElementById("drawer").hidden) refreshDrawerQuotes();
+    } else {
+      paintBoardStatus();
+      paintBetOnlineAges();
+      if (STATE.view === "status" && base.collection_paused !== meta.collection_paused) renderStatus();
+    }
+  }
+  startMetaPoll();
+}
+
 function startMetaPoll() {
-  setInterval(async () => {
-    try {
-      const m = await fetchJson("data/meta.json?t=" + Date.now());
-      if (RESIDENT && m?.run_id === RAW_META.run_id) {
-        RAW_META.resident = m.resident;
-        for (const sport of ['nfl', 'cfb']) RAW_GAMES[sport] = RAW_GAMES[sport].map(g => RESIDENT.mergeResidentCard(g, m.resident));
-        render();
-        if (STATE.game && !document.getElementById('drawer').hidden) refreshDrawerQuotes();
-      }
-        if (m?.run_id && m.run_id !== RAW_META.run_id) {
-          LOAD_ERRORS.meta = 'A newer publication is available. Reload to refresh this game and its model.';
-          VERIFIED_OFFERS.clear();
-          if (STATE.game) cancelStakeCheck(STATE.game, 'Publication changed. Reload before checking this game.');
-          render();
-        }
-      // reload only when a newer run landed and the user isn't reading a drawer
-      if (m && m.last_updated && LAST_UPDATED && m.last_updated !== LAST_UPDATED && STATE.view !== "execution" && document.getElementById("drawer").hidden) {
-        location.reload();
-      }
-    } catch (_) { /* ignore */ }
-  }, 15000);
+  if (RAW_META.collection_paused) {
+    if (META_POLL !== undefined) clearInterval(META_POLL);
+    META_POLL = undefined;
+  } else if (META_POLL === undefined) {
+    META_POLL = setInterval(() => pollBoard().catch(() => {}), 15000);
+  }
 }
 
 // ── boot ──────────────────────────────────────────────────────────────────
@@ -529,7 +549,7 @@ async function boot() {
   }
   RAW_META = DATA.meta;
   RAW_GAMES = {nfl: DATA.games.nfl, cfb: DATA.games.cfb};
-  for (const sport of ['nfl', 'cfb']) RAW_GAMES[sport] = RAW_GAMES[sport].map(g => RESIDENT.mergeResidentCard(g, meta.resident));
+  updateGameOverlay();
   // No sport in the URL and the default sport has no games on the board (NFL before its
   // 10-day window opens, CFB in January): open on the sport that does.
   // A failed load is not "no games": never switch sport away from it (the table shows the error).
@@ -537,30 +557,20 @@ async function boot() {
     const alt = STATE.sport === "nfl" ? "cfb" : "nfl";
     if ((DATA.games[alt] || []).length) STATE.sport = alt;
   }
-  LAST_UPDATED = DATA.meta.last_updated || null;
   BOOKS = Object.keys(DATA.meta.books || {});
   BOOKS = booksInData();
 
-  renderHeader(DATA.meta);
-  renderBanners(DATA.meta);
-  renderStatusbar(DATA.meta);
   populateWeeks();
-  populateBooks();
-  setInterval(() => {
-    for (const sport of ["nfl", "cfb"]) DATA.games[sport] = RAW_GAMES[sport];
-    if (STATE.view !== "execution") render();
-    else { DATA.meta = RAW_META; renderBanners(DATA.meta); renderStatusbar(DATA.meta); }
-    if (STATE.game && !document.getElementById("drawer").hidden) refreshDrawerQuotes();
-  }, 15000);
 
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchView(t.dataset.view, t.dataset.sport)));
-  document.getElementById("sport").addEventListener("change", (e) => setSport(e.target.value));
+  document.querySelectorAll("[data-league]").forEach(t => t.addEventListener("click", () => {
+    if (STATE.view === "map") switchView("map", t.dataset.league);
+    else setSport(t.dataset.league);
+  }));
   document.getElementById("week").addEventListener("change", (e) => { STATE.week = e.target.value || null; render(); });
   document.getElementById("tablemode").addEventListener("change", e => { STATE.tableMode = e.target.value; STATE.sort = null; render(); });
   document.getElementById("signal").addEventListener("change", (e) => { STATE.signal = e.target.value; render(); });
-  document.getElementById("book").addEventListener("change", (e) => { STATE.book = e.target.value; render(); });
   setupShowAllGames();
-  document.getElementById("showwatch").addEventListener("change", (e) => { STATE.showWatch = e.target.checked; render(); });
   setupSearch();
   const presetChipEl = document.getElementById("presetchip");
   if (presetChipEl) presetChipEl.addEventListener("click", () => setPreset(null));
@@ -573,13 +583,11 @@ async function boot() {
     render();
   });
 
-  document.getElementById("mobile-sort").addEventListener("change", e => { STATE.sort = e.target.value || null; STATE.dir = 1; render(); });
-  setupHover();
+  document.getElementById("mobile-sort").addEventListener("change", e => { STATE.sort = e.target.value || null; STATE.dir = -1; render(); });
   document.addEventListener("click", e => {
     const button = e.target.closest(".copy-coordinates");
     if (button) { e.stopPropagation(); copyCoordinates(button); }
   });
-  if (typeof setupTableControls === "function") setupTableControls();
   setupDrawer();
   setupRefresh(auth);
   startMetaPoll();
@@ -587,19 +595,14 @@ async function boot() {
   if (STATE.view !== "execution" && STATE.game) openDrawer(STATE.game);
   // warm the alert feed so drawer markers / timelines are ready (Alerts tab reuses the cache)
   if (STATE.view !== "alerts") loadAlerts().catch(() => {});
-  // warm the backtest grid so hover Record / ROI is ready; re-render once it lands
-  if (typeof loadBacktest === "function" && STATE.view !== "backtest") {
-    loadBacktest().then(() => { if (STATE.view === "table" || STATE.view === "map") render(); }).catch(() => {});
-  }
+  if (typeof loadBacktest === "function" && STATE.view !== "backtest") loadBacktest().catch(() => {});
   if (typeof loadStadiumHistory === "function") loadStadiumHistory().then(() => {
-    if (["table", "map", "signals"].includes(STATE.view)) render();
     if (DRAWER.game) {
       const history = document.getElementById("drawer-stadium-history");
       if (history) history.innerHTML = stadiumHistoryDetails(DRAWER.game);
     }
   });
   if (typeof loadStadiumClimate === "function") loadStadiumClimate().then(() => {
-    if (["table", "map", "signals"].includes(STATE.view)) render();
     if (typeof paintStadiumClimate === "function") paintStadiumClimate();
   });
 }

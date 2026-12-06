@@ -14,7 +14,7 @@ from pipeline.build import (
 )
 from pipeline.contracts import GameLine
 
-BOOKS = ["pinnacle", "betcris", "fanduel", "kalshi", "betonline"]
+BOOKS = ["pinnacle", "betcris", "fanduel", "kalshi", "novig", "polymarket_us", "betonline"]
 
 
 def _healthy(n: int = 30) -> dict[str, int]:
@@ -72,7 +72,7 @@ def test_small_markets_below_min_peak_never_alert():
 
 
 def test_dark_critical_book_from_cold_start_when_two_peers_report():
-    """No baseline for betonline yet, but pinnacle + betcris healthy => DARK, not silence."""
+    """Kalshi and NoVig can establish a BetOnline outage on the first run."""
     bl = _fresh()
     counts = _healthy(30)
     for m in ("spread", "total", "ml"):
@@ -92,23 +92,22 @@ def test_dark_line_subsumes_that_books_per_market_drops():
     check_scrape_volume(_healthy(30), bl, BOOKS)
     counts = _healthy(30)
     for m in ("spread", "total", "ml"):
-        counts[f"pinnacle|{m}"] = 0
+        counts[f"kalshi|{m}"] = 0
     drops = check_scrape_volume(counts, bl, BOOKS)
-    assert drops == [("DARK|pinnacle", 0, None)]
-    assert not any(k.startswith("pinnacle|") for k in bl["alerted"])
+    assert drops == [("DARK|kalshi", 0, None)]
+    assert not any(k.startswith("kalshi|") for k in bl["alerted"])
 
 
 def test_non_critical_book_goes_dark_only_via_seen_books_high_water():
     bl = _fresh()
     counts = _healthy(30)
     for m in ("spread", "total", "ml"):
-        counts[f"kalshi|{m}"] = 0
-    # kalshi never reported: not dark (peers rule only covers CRITICAL_BOOKS)
-    assert "kalshi" not in CRITICAL_BOOKS
+        counts[f"pinnacle|{m}"] = 0
+    assert "pinnacle" not in CRITICAL_BOOKS
     assert check_scrape_volume(counts, bl, BOOKS) == []
     # after it reported >=10 rows once, going to 0 is dark
     check_scrape_volume(_healthy(30), bl, BOOKS)
-    assert check_scrape_volume(counts, bl, BOOKS) == [("DARK|kalshi", 0, None)]
+    assert check_scrape_volume(counts, bl, BOOKS) == [("DARK|pinnacle", 0, None)]
 
 
 def test_seen_books_survives_scope_reset(tmp_path: Path):

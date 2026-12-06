@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -629,6 +630,35 @@ def test_result_parsers_and_apply_scores():
 def test_grade_under():
     assert bt.grade_under(48.0, 47.0) == "W" and bt.grade_under(48.0, 49.0) == "L" and bt.grade_under(48.0, 48.0) == "P"
     assert bt.grade_under(None, 48.0) is None
+
+
+@pytest.mark.parametrize("cfbd_status, expected", [(429, "429"), (200, "no matching completed scores")])
+def test_score_fetch_failures_reach_backtest_metadata(tmp_path, monkeypatch, capsys, cfbd_status, expected):
+    def respond(request):
+        if request.url.host == "api.collegefootballdata.com":
+            return httpx.Response(cfbd_status, json=[])
+        assert request.url.host == "site.api.espn.com"
+        return httpx.Response(403)
+
+    row = _row(sport="cfb", home_score=None, away_score=None)
+    monkeypatch.setenv("CFBD_API_KEY", "test-key")
+    monkeypatch.setattr(bt, "build_rows", lambda **kw: [row])
+    monkeypatch.setattr(bt, "fetch_actuals", lambda *a, **kw: {})
+    monkeypatch.setattr(bt, "fetch_previous_runs", lambda *a, **kw: {})
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "get", client.get)
+    fetch_results = bt.fetch_results
+    monkeypatch.setattr(bt, "fetch_results", lambda *a, **kw: fetch_results(
+        *a, **kw, get=lambda url, params: bt._get_json(url, params, client), sleep=lambda _: None))
+    with client:
+        assert bt.main(["--snapshot-dir", str(tmp_path / "snapshots"), "--state-dir", str(tmp_path / "state"),
+                        "--board-dir", str(tmp_path / "board"), "--parquet-dir", str(tmp_path / "pq")]) == 0
+    meta = json.loads((tmp_path / "board" / json_out.BACKTEST_FILE).read_text())["meta"]
+    cfbd, espn = meta["sources"]["result_warnings"]
+    assert "CFBD" in cfbd and expected in cfbd
+    assert "ESPN" in espn and "403" in espn and meta["n_graded"] == 0
+    log = capsys.readouterr().out
+    assert f"::warning::Score fetch: {cfbd}" in log and f"::warning::Score fetch: {espn}" in log
 
 
 # ---- CLI end to end ----------------------------------------------------------------------------------

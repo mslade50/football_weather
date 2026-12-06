@@ -179,6 +179,7 @@ def test_config_error_is_fatal_and_not_retried(monkeypatch):
 
     assert issubclass(px_scraper.ProphetXConfigError, FatalScrapeError)
     monkeypatch.setattr(px_scraper, "_load_dotenv", lambda: None)
+    monkeypatch.setenv("BOOK_PROPHETX_ENABLED", "1")
     for var in ("PROPHETX_API_KEY", "PROPHETX_ACCESS_KEY", "PROPHETX_SECRET_KEY"):
         monkeypatch.delenv(var, raising=False)
     scraper = px_scraper.ProphetXScraper()

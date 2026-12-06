@@ -3,6 +3,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,7 @@ from pipeline import build, state
 from pipeline.contracts import WeatherForecast
 from pipeline.obslog import shadow
 from pipeline.outputs import d1_out, json_out
+from pipeline.outputs.raw_out import NullRawStore
 from pipeline.weather import retention
 from tests.test_selective_weather import NOW, games, run
 from tests.test_selective_weather import weather as weather_fixture
@@ -93,6 +95,34 @@ def test_retention_ceiling_and_future_clock(weather, tmp_path, monkeypatch, hour
     ctx, result = run(weather, tmp_path)
     assert next(iter(result.values())).retained is retained
     assert any("final point forecast incomplete" in d.reason for d in ctx.degradations) is not retained
+
+
+def test_kickoff_freezes_published_weather_impact_and_history(weather, tmp_path, monkeypatch):
+    group, stadiums = games()
+    game = group[0]
+    resolved = SimpleNamespace(stadium=stadiums[game.game_id], home_team=None, away_team=None, travel_alt=None,
+                               home_temp=None, away_temp=None, roof_state="outdoors", wind_avg=None)
+    monkeypatch.setattr(build, "stage_stadiums", lambda *a: SimpleNamespace(resolve=lambda *a: resolved))
+    monkeypatch.setattr(build, "stage_schedule", lambda *a: (group, group))
+
+    def build_game():
+        ctx = build.RunContext("nfl", git_sha="test")
+        return build.run_sport(ctx, "nfl", NullRawStore("nfl", ctx.run_id), game.season, state_dir=tmp_path)
+
+    first = build_game()
+    assert first.wx_changed and first.cards[0]["weather"]["wind_fg"] is not None
+    history = json_out.load_wx_history(tmp_path)
+    state_before = d1_out.load_wx_last(tmp_path)
+    requests = list(weather["points"])
+    weather.update(clock=game.kickoff_utc, wind=50)
+    resolved.travel_alt = -1000
+    second = build_game()
+    assert weather["points"] == requests
+    for key in ("weather", "impact"):
+        assert second.cards[0][key] == first.cards[0][key]
+    assert not second.wx_changed
+    assert json_out.load_wx_history(tmp_path) == history
+    assert d1_out.load_wx_last(tmp_path) == state_before
 
 
 @pytest.mark.parametrize("legacy", [False, True])

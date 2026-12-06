@@ -1,19 +1,18 @@
 """String-contract tests for .github/workflows/backtest.yml and calibrate.yml (PLAN Phase 6,
 ARCH §9.3 / §13; convention: tests/test_pipeline_workflow.py).
 
-backtest.yml: Sunday CFB + Tuesday NFL post-mortem schedules and dispatch, off-the-minute crons,
+backtest.yml: manual dispatch for NFL and CFB post-mortems,
 read-only R2 state fetch that fails on anything but NoSuchKey, D1 table export,
 `python -m pipeline.backtest` -> board/backtest.json pushed to R2 with retries (meta.json
 never touched), `python -m pipeline.alerts --digest postmortem` after the backtest, Telegram on
 failure, no continue-on-error, no git commit.
 
-calibrate.yml: dispatch + monthly schedule, R2 backtest inputs, `python -m pipeline.calibrate`
+calibrate.yml: manual dispatch, R2 backtest inputs, `python -m pipeline.calibrate`
 with the 4-week guard, v1 golden + v2 tests gate the PR, PR via peter-evans/create-pull-request
 touching only data/calibration.json, config.py diff must be empty, concurrency football-refresh."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -67,16 +66,14 @@ def test_backtest_parses_and_has_one_job(bt: str):
     assert "self-hosted" not in bt
 
 
-def test_backtest_schedule_is_sunday_cfb_and_tuesday_nfl_off_the_minute(bt: str):
-    crons = re.findall(r"- cron: '([^']+)'", bt)
-    assert crons == ["17 13 * * 0", "17 13 * * 2"]
-    for c in crons:
-        assert c.split()[0] == "17", c
-    assert "workflow_dispatch:" in bt and "digest:" in bt and "dry_run:" in bt
-    assert "github.event_name == 'schedule'" in bt
-    assert "github.event.schedule == '17 13 * * 0'" in bt and "DIGEST_SPORT:" in bt
-    assert "digest_sport:" in bt and "options: [all, cfb, nfl]" in bt
-    assert "inputs.digest == true" in bt
+def test_backtest_is_manual_with_opt_in_digest(bt: str):
+    wf = yaml.safe_load(bt)
+    assert set(wf[True]) == {"workflow_dispatch"}
+    inputs = wf[True]["workflow_dispatch"]["inputs"]
+    assert inputs["digest"]["default"] is False and inputs["dry_run"]["default"] is False
+    assert inputs["digest_sport"]["options"] == ["all", "cfb", "nfl"]
+    assert wf["env"]["SEND_DIGEST"] == "${{ inputs.digest == true }}"
+    assert wf["env"]["DIGEST_SPORT"] == "${{ inputs.digest_sport || 'all' }}"
 
 
 def test_backtest_concurrency_and_readonly_permissions(bt: str):
@@ -210,14 +207,11 @@ def test_backtest_no_git_commit_no_playwright_only_paper_is_isolated(bt: str):
 
 # ---- calibrate.yml --------------------------------------------------------------------
 
-def test_calibrate_parses_dispatch_and_monthly_schedule(cal: str):
+def test_calibrate_is_manual(cal: str):
     wf = yaml.safe_load(cal)
     assert list(wf["jobs"]) == ["calibrate"]
-    on = wf[True]
-    assert "workflow_dispatch" in on and "schedule" in on
-    crons = re.findall(r"- cron: '([^']+)'", cal)
-    assert crons == ["17 13 1 * *"]      # monthly, off-the-minute
-    assert "force:" in cal and "dry_run:" in cal
+    assert set(wf[True]) == {"workflow_dispatch"}
+    assert set(wf[True]["workflow_dispatch"]["inputs"]) == {"force", "dry_run"}
 
 
 def test_calibrate_permissions_and_concurrency(cal: str):

@@ -23,24 +23,43 @@ def remember(state: dict, game: Game, stadium: Stadium, forecast: WeatherForecas
         state.setdefault("forecasts", {})[game.game_id] = {"identity": identity(game, stadium), "forecast": payload}
 
 
+def _decode_forecast(payload: dict) -> WeatherForecast:
+    data = dict(payload)
+    if set(data) != {field.name for field in fields(WeatherForecast)}:
+        raise ValueError("incomplete forecast payload")
+    if data["run_time"] is not None:
+        data["run_time"] = datetime.fromisoformat(data["run_time"].replace("Z", "+00:00"))
+    data["hourly"] = [WeatherPoint(**{**point, "t": datetime.fromisoformat(point["t"].replace("Z", "+00:00"))})
+                      for point in data["hourly"]]
+    data["ecmwf_apart_fields"] = tuple(data["ecmwf_apart_fields"])
+    return WeatherForecast(**data)
+
+
+def pregame_snapshot(state: dict, game: Game, stadium: Stadium | None) -> tuple[WeatherForecast | None, dict]:
+    try:
+        saved = state.get("pregame", {}).get(game.game_id, {})
+        if saved.get("kickoff_utc") == game.kickoff_utc.isoformat():
+            return _decode_forecast(saved["forecast"]), saved
+        legacy = state.get("forecasts", {}).get(game.game_id)
+        if legacy and stadium is not None and legacy["identity"] == identity(game, stadium):
+            forecast = _decode_forecast(legacy["forecast"])
+            if forecast.lead_hours is not None and forecast.lead_hours > 0:
+                return forecast, {}
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        pass
+    return None, {}
+
+
 def restore(state: dict, game: Game, stadium: Stadium, roof_state: str | None,
             now: datetime, reason: str) -> WeatherForecast | None:
     try:
         entry = state["forecasts"][game.game_id]
         if entry["identity"] != identity(game, stadium):
             return None
-        payload = dict(entry["forecast"])
-        # Old/incomplete snapshots are not enough to preserve the weather contract.
-        if set(payload) != {field.name for field in fields(WeatherForecast)}:
+        forecast = _decode_forecast(entry["forecast"])
+        stamp = forecast.run_time
+        if stamp is None or stamp.tzinfo is None or not 0 <= (now - stamp).total_seconds() <= WEATHER_RETENTION_MAX_AGE_H * 3600:
             return None
-        stamp = datetime.fromisoformat(payload["run_time"].replace("Z", "+00:00"))
-        if stamp.tzinfo is None or not 0 <= (now - stamp).total_seconds() <= WEATHER_RETENTION_MAX_AGE_H * 3600:
-            return None
-        payload["run_time"] = stamp
-        payload["hourly"] = [WeatherPoint(**{**point, "t": datetime.fromisoformat(point["t"].replace("Z", "+00:00"))})
-                             for point in payload["hourly"]]
-        payload["ecmwf_apart_fields"] = tuple(payload["ecmwf_apart_fields"])
-        forecast = WeatherForecast(**payload)
         if (not usable(forecast) or forecast.retained or forecast.point_aged
                 or forecast.game_id != game.game_id or forecast.roof_state != roof_state):
             return None

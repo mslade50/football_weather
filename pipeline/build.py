@@ -85,6 +85,7 @@ from pipeline.odds import handoff
 from pipeline.odds import merge as odds_merge
 from pipeline.odds.base import book_enabled  # single BOOK_<NAME>_ENABLED resolver
 from pipeline.odds.main_select import select_main_lines
+from pipeline.odds.prophetx import enabled as prophetx_enabled
 from pipeline.odds.weekly_openers import record_weekly_totals
 from pipeline.outputs import d1_out, json_out
 from pipeline.outputs import r2 as r2_out
@@ -139,11 +140,11 @@ BOOK_REGISTRY: dict[str, tuple[str, str]] = {
     "betonline": ("pipeline.odds.betonline", "BetOnlineScraper"),
 }
 PLAYWRIGHT_BOOKS = ("betonline",)
-HTTPX_BOOKS = ("pinnacle", "betcris", "fanduel", "kalshi", "novig", "prophetx", "polymarket_us")
-EXCHANGE_BOOKS = ("kalshi", "novig", "prophetx", "polymarket_us")
+EXCHANGE_BOOKS = ("kalshi", "novig", "polymarket_us", "prophetx")
+HTTPX_BOOKS = EXCHANGE_BOOKS
 BOOK_ORDER = HTTPX_BOOKS + PLAYWRIGHT_BOOKS
 # Golf's SIM_BOOKS: a book at 0 rows while >=2 of these report is "dark", not "no market".
-CRITICAL_BOOKS = frozenset({"pinnacle", "betonline", "betcris", "fanduel"})
+CRITICAL_BOOKS = frozenset({"betonline", "kalshi", "novig", "polymarket_us"})
 # ARCH §7.3 consensus weights.
 CONSENSUS_BOOK = "consensus"
 
@@ -185,7 +186,7 @@ def entered_window_ids(games: Sequence[Game], prev_finished: datetime | None, no
 
 
 def books_for_scope(scope: str, books: Sequence[str] | None = None) -> list[str]:
-    """Which books a scope scrapes. ``--books`` restricts any scope; ``odds`` defaults to all."""
+    """Which books to scrape. Explicit odds requests can include legacy books."""
     if scope == "weather":
         return []
     if scope == "light":
@@ -204,7 +205,7 @@ def books_for_scope(scope: str, books: Sequence[str] | None = None) -> list[str]
         chosen = list(pool)
     # BOOK_<NAME>_ENABLED=0 (repo variable / .env) drops a book from the run entirely:
     # no scrape, no "returned 0 lines" degradation, not judged by the volume check.
-    return [b for b in chosen if book_enabled(b)]
+    return [b for b in chosen if book_enabled(b) and (b != "prophetx" or prophetx_enabled())]
 
 
 # ---- stages ---------------------------------------------------------------------
@@ -472,7 +473,7 @@ def stage_weather(
     clock = ctx.now_utc  # recompute lead/climatology weights after source retrieval
     for point, point_games in by_point.items():
         for game in point_games:
-            if game.game_id not in decisions:
+            if game.game_id not in decisions or clock >= game.kickoff_utc:
                 continue
             decision = decisions[game.game_id]
             try:
@@ -1078,11 +1079,10 @@ def card_odds(
 ) -> dict[str, Any]:
     """Reference prices needed by published fair values and the console summary.
 
-    Preserve the designated book (NFL BetOnline, CFB FanDuel) with a
-    per-market consensus fallback. Openers and book prices live in JSON's
+    Use BetOnline with a per-market consensus fallback. Openers and book prices live in JSON's
     odds/consensus blocks and do not need a second export representation.
     """
-    ref = "betonline" if sport == "nfl" else "fanduel"
+    ref = "betonline"
 
     def current(market: str, side: str) -> tuple[float | None, str | None]:
         for line in lines_by_game.get(game_id, []):
@@ -1630,9 +1630,9 @@ def _compute_v2(ctx: RunContext, sport: str, game: Game, rg: Any, fc: WeatherFor
         return None
 
 
-def _legacy_derived(fair_mod: Any, sport: str, game_odds: dict[str, Any], impact: ImpactV1) -> dict[str, Any] | None:
+def _legacy_derived(fair_mod: Any, sport: str, game_odds: dict[str, Any], impact: ImpactV1 | None) -> dict[str, Any] | None:
     fn = getattr(fair_mod, "legacy_derived", None) if fair_mod is not None else None
-    if not callable(fn) or not game_odds:
+    if not callable(fn) or not game_odds or impact is None:
         return None
     now_total = game_odds.get("current_total")
     try:
@@ -1674,8 +1674,10 @@ def board_new_opener_keys(res: SportResult, prev_finished: datetime | None, now:
 def update_histories(ctx: RunContext, sport: str, res: SportResult, state_dir: Path, dry_run: bool) -> None:
     """history.json (odds change-points + model fair) and wx_history.json /
     wx_last.json (weather change-points; ``res.wx_changed`` = D1 rows)."""
-    now = utc_iso(ctx.now_utc)
+    clock = ctx.now_utc
+    now = utc_iso(clock)
     active = {g.game_id for g in res.games}
+    pregame = [g for g in res.games if clock < g.kickoff_utc]
     # odds series live for the whole odds horizon (bounded by ODDS_WINDOW_AFTER_D) so
     # the drawer chart starts at the opener, not at window entry
     odds_active = active | {g.game_id for g in res.odds_games}
@@ -1696,19 +1698,32 @@ def update_histories(ctx: RunContext, sport: str, res: SportResult, state_dir: P
         res.board_new_opener_keys = board_new_opener_keys(res, previous_run_finished(state_dir, sport), ctx.now_utc)
         wx_hist = json_out.load_wx_history(state_dir)
         wx_last = d1_out.load_wx_last(state_dir)
-        points = {gid: pt for gid, fc in res.forecasts.items() if (pt := json_out.wx_point(fc, res.impacts.get(gid))) is not None}
+        points = {}
+        rows = []
+        snapshots = wx_last.setdefault("pregame", {})
+        for game in pregame:
+            gid = game.game_id
+            fc = res.forecasts.get(gid)
+            if fc is None:
+                continue
+            payload = json_out.sanitize(fc)
+            impact, impact2 = res.impacts.get(gid), res.impacts_v2.get(gid)
+            if impact is not None:
+                snapshots[gid] = {"kickoff_utc": game.kickoff_utc.isoformat(), "forecast": payload,
+                                  "impact": json_out.sanitize(impact), "impact_v2": json_out.sanitize(impact2)}
+            if fc.retained:
+                continue
+            rows.append(d1_out.weather_row(fc, impact, now, ctx.run_id, impact_v2=impact2))
+            points[gid] = json_out.wx_point(fc, impact)
+            stadium = res.stadiums.get(gid)
+            if stadium is not None:
+                retention.remember(wx_last, game, stadium, fc, payload)
         changed = json_out.update_wx_history(wx_hist, points, now)
         json_out.prune_wx_history(wx_hist, _active_for(wx_hist.get("series") or {}, sport, active))
-        rows = [d1_out.weather_row(fc, res.impacts.get(gid), now, ctx.run_id, impact_v2=res.impacts_v2.get(gid))
-                for gid, fc in res.forecasts.items() if not fc.retained]
         res.wx_changed = d1_out.weather_deltas(rows, wx_last)
-        for game in res.games:
-            fc = res.forecasts.get(game.game_id)
-            stadium = res.stadiums.get(game.game_id)
-            if fc is not None and stadium is not None:
-                retention.remember(wx_last, game, stadium, fc, json_out.sanitize(fc))
-        wx_last["forecasts"] = {gid: value for gid, value in wx_last.get("forecasts", {}).items()
-                                if not gid.startswith(f"{sport}:") or gid in active}
+        for key in ("forecasts", "pregame"):
+            wx_last[key] = {gid: value for gid, value in wx_last.get(key, {}).items()
+                            if not gid.startswith(f"{sport}:") or gid in active}
         if not dry_run:
             pstate.save_history(state_dir, hist)
             json_out.save_wx_history(state_dir, wx_hist)
@@ -1754,7 +1769,9 @@ def run_sport(
                       ingest_dir=ingest_dir) if sport == "cfb" else None
     wx_extras: dict[str, dict[str, Any]] = {}
     with ctx.stage(f"{sport}.weather"):
-        forecasts = stage_weather(ctx, sport, games, stadiums, raw, roof_states, extras=wx_extras, state_dir=state_dir,
+        weather_clock = ctx.now_utc
+        forecasts = stage_weather(ctx, sport, [g for g in games if weather_clock < g.kickoff_utc],
+                                  stadiums, raw, roof_states, extras=wx_extras, state_dir=state_dir,
                                   openers=odds.openers if odds is not None else None)
 
     if odds is None:
@@ -1780,11 +1797,22 @@ def run_sport(
     # One pricing clock for consensus, both model versions and total comparisons.
     # Later serialization, upload and reads preserve this snapshot verbatim.
     priced_at = odds.priced_at or ctx.now_utc
+    impact_clock = ctx.now_utc
+    wx_last = d1_out.load_wx_last(state_dir) if any(g.kickoff_utc <= impact_clock for g in games) else {}
     with ctx.stage(f"{sport}.impact"):
         for g in games:
             rg = resolved[g.game_id]
-            fc = forecasts.get(g.game_id)
-            game_lines = odds.by_game.get(g.game_id, [])
+            frozen = g.kickoff_utc <= impact_clock
+            saved = {}
+            if frozen:
+                fc, saved = retention.pregame_snapshot(wx_last, g, stadiums.get(g.game_id))
+                if fc is not None:
+                    forecasts[g.game_id] = fc
+                else:
+                    forecasts.pop(g.game_id, None)
+            else:
+                fc = forecasts.get(g.game_id)
+            game_lines = fair_mod.filter_exchange_total_outliers(odds.by_game.get(g.game_id, []), priced_at)
             pricing_by_game = {g.game_id: fair_mod._pricing_lines(game_lines, priced_at)}
             game_odds = card_odds(sport, g.game_id, pricing_by_game, odds.consensus) if books else {}
             signal_open_spread = (
@@ -1812,8 +1840,16 @@ def run_sport(
                             home_stadiums[hs.stadium_id] = hs
                 card_kwargs = {"travel_alt": rg.travel_alt, "home_temp": rg.home_temp, "away_temp": rg.away_temp,
                                "roof_state": rg.roof_state, "avg_wind_month": wind_meta["avg_wind_month"]}
-            impacts[g.game_id] = impact
-            impact2 = _compute_v2(ctx, sport, g, rg, fc, impact, wx_extras.get(g.game_id))
+            if frozen and fc is None:
+                impact, impact2 = None, None
+            elif saved:
+                impact = ImpactV1(**saved["impact"])
+                impact2 = ImpactV2(**saved["impact_v2"]) if saved.get("impact_v2") is not None else None
+            else:
+                extras = {"precip_prob_ens": fc.precip_prob_ens} if frozen else wx_extras.get(g.game_id)
+                impact2 = _compute_v2(ctx, sport, g, rg, fc, impact, extras)
+            if impact is not None:
+                impacts[g.game_id] = impact
             impacts_v2[g.game_id] = impact2
             gf = _evaluate_fair(fair_mod, ctx, sport, g, game_lines, impact, fc, rg.stadium if rg else None, now=priced_at)
             gf2 = _evaluate_fair(fair_mod, ctx, sport, g, game_lines, impact2, fc, rg.stadium if rg else None,
@@ -1840,8 +1876,8 @@ def run_sport(
                 "temp_fg": fc.temp_fg if fc else None,
                 "wind_fg": fc.wind_fg if fc else None,
                 "rain_fg": fc.rain_fg_mm if fc else None,
-                "gs_fg_pct": impact.gs_fg_pct,
-                "away_fg_pct": impact.away_fg_pct,
+                "gs_fg_pct": impact.gs_fg_pct if impact else None,
+                "away_fg_pct": impact.away_fg_pct if impact else None,
                 "gs_fg_v2": impact2.gs_fg_pct if impact2 else None,
                 "away_fg_v2": impact2.away_fg_pct if impact2 else None,
                 "signal": sig.label,

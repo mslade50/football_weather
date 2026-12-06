@@ -388,20 +388,6 @@ function stadiumSignalEvidence(g) {
   }
   return rows;
 }
-function stadiumSignalCompact(g) {
-  const history = stadiumHistoricalRules(g).map(id => {
-    const result = stadiumSignalHistory(g, id);
-    if (!result.available) return `<span class="sub stadium-record">Signal history unavailable: ${esc(result.reason)}</span>`;
-    const period = result.periods[0];
-    return `<span class="sub stadium-record">${esc(result.rule.label)} · ${esc(result.league)} ${esc(period.label)}</span>`
-      + (period.unavailable ? '<span class="sub stadium-record">Coverage unavailable</span>' : !period.n
-        ? '<span class="sub stadium-record">No qualifying games in coverage</span>'
-        : `<span class="sub stadium-record">Open U ${esc(period.opening)} · close U ${esc(period.closing)}</span><span class="sub stadium-record">W–L–P · N=${period.n}${period.n < 20 ? ' · small sample' : ''}</span>`)
-      + `<span class="sub stadium-record">${g.sport === 'cfb' ? 'Actual weather · synthetic totals' : 'Retrospective actual weather'}</span>`;
-  });
-  return [...new Set(history)].join('') + `<span class="sub stadium-record">Current: ${esc(stadiumCurrentEligibility(g))}</span>`;
-}
-
 // ── rendering ─────────────────────────────────────────────────────────────
 const band = (lo, hi, unit = "") => {
   if (lo === null && hi === null) return "any";

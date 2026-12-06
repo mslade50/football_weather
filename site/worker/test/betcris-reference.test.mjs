@@ -8,7 +8,7 @@ class Clock extends Date { static now() { return now; } }
 
 function board() {
   const ctx = vm.createContext({Date: Clock, console, localStorage: {getItem: () => null, setItem: () => {}}});
-  for (const file of ['app.js', 'table.js'])
+  for (const file of ['discovery.js', 'app.js', 'table.js', 'drawer.js'])
     vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8').replace(/\nboot\(\);\s*$/, ''), ctx);
   ctx.game = {game_id: 'nfl:2026:6:a@h', sport: 'nfl', kickoff_utc: '2026-10-18T17:00:00Z',
     home: {name: 'Home'}, away: {name: 'Away'}, fair: {edges: [
@@ -17,15 +17,16 @@ function board() {
     ]}, odds: {betcris: {total: {line: 48, under: -110, updated_at: '2026-10-14T11:40:00Z',
       source_updated_at: '2026-10-14T11:40:00Z', expires_at: '2026-10-14T12:10:00Z',
       actionable_until: '2026-10-14T11:50:00Z'}}}};
+  vm.runInContext("BOOKS=['betcris']", ctx);
   return {ctx, run: code => vm.runInContext(code, ctx)};
 }
 
 test('A BetCris price past the provider TTL shows its age and cannot be the edge', () => {
   const page = board();
-  const cell = page.run("bookTotalCell(game,'betcris')");
-  assert.match(cell, /<b>48<\/b>/);
-  assert.match(cell, /quote age: observed 20 min ago; quote status: reference/);
-  assert.equal(cell.replace(/<[^>]*>/g, '').trim().replace(/\s+/g, ' '), '48 -110');
+  const cell = page.run("oddsTable(game)");
+  assert.match(cell, /48 <span class="sub">o—\/u-110/);
+  assert.match(cell, /observed 20 min ago/);
+  assert.match(cell, /Reference only/);
   assert.equal(page.run("edgeAt(game,'betcris','total')"), null);
   assert.equal(page.run("bestEdge(game,'total').book"), 'kalshi');
 });
@@ -34,30 +35,20 @@ test('A BetCris price inside the provider timer is still only a reference', () =
   const page = board();
   page.run(`game.odds.betcris.total.source_updated_at = '2026-10-14T11:50:00Z';
             game.odds.betcris.total.actionable_until = '2026-10-14T12:20:00Z';`);
-  const cell = page.run("bookTotalCell(game,'betcris')");
-  assert.match(cell, /<b>48<\/b>/);
+  const cell = page.run("oddsTable(game)");
+  assert.match(cell, /48 <span class="sub">o—\/u-110/);
   assert.match(cell, /observed 10 min ago/);
-  assert.match(cell, /reference, not an entry/);
+  assert.match(cell, /Reference only/);
   assert.equal(page.run("edgeAt(game,'betcris','total')"), null);
   assert.equal(page.run("bestEdge(game,'total').book"), 'kalshi');
 });
 
-test('All sportsbook cells show only the saved total and price; age and status stay in the quote card', () => {
+test('Raw odds keep last-observed evidence separate from the current total', () => {
   const page = board();
-  for (const book of ['pinnacle', 'betonline', 'fanduel', 'betcris', 'kalshi', 'polymarket_us']) {
-    for (const status of ['stale', 'expired', 'current', 'unavailable', 'unknown']) {
-      page.ctx.game.odds[book] = {total: {last_observed: {line: 48, under: -110, status,
-        updated_at: '2026-10-14T11:50:00Z', source_updated_at: '2026-10-14T10:00:00Z'}}};
-      const cell = page.run(`bookTotalCell(game,'${book}')`);
-      assert.equal(cell.replace(/<[^>]*>/g, '').trim().replace(/\s+/g, ' '), '48 -110');
-      assert.match(cell, /quote age: observed 120 min ago/);
-      assert.match(cell, new RegExp(`reference status: ${status}`));
-      const hover = page.run('HOVER[HK]');
-      assert.ok(hover.lines.some(([label, value]) => label === 'quote age' && value === 'observed 120 min ago'));
-      assert.ok(hover.lines.some(([label, value]) => label === 'reference status' && value === status));
-    }
-  }
-  page.ctx.game.odds.pinnacle.total = {open_line: 45, open_under: -105};
-  assert.equal(page.run("bookTotalCell(game,'pinnacle')").replace(/<[^>]*>/g, '').trim().replace(/\s+/g, ' '), '— —');
-  assert.equal(page.run("bookTotalCell(game,'never_observed')").replace(/<[^>]*>/g, ''), '—');
+  page.ctx.game.odds.betcris.total = {open_line: 45, last_observed: {line: 48, under: -110, status: 'expired',
+    updated_at: '2026-10-14T11:50:00Z', source_updated_at: '2026-10-14T10:00:00Z'}};
+  const detail = page.run('oddsTable(game)');
+  assert.match(detail, /— <span class="sub">o—\/u—/);
+  assert.match(detail, /Last observed: U 48 -110 · expired/);
+  assert.match(detail, /observed 120 min ago/);
 });

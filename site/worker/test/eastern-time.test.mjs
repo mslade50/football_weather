@@ -17,7 +17,7 @@ test('Kickoff, details and update header use Eastern regardless of venue or view
   vm.runInContext(app.replace(/\nboot\(\);\s*$/, ''), ctx);
     vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/drawer.js', import.meta.url), 'utf8'), ctx);
     vm.runInContext(readFileSync(new URL('../../web/game-status.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../web/status.js', import.meta.url), 'utf8'), ctx);
-    vm.runInContext('renderBookChips = () => {};', ctx);
+
     ctx.game = { kickoff_utc: '2026-09-28T02:00:00Z', kickoff_local: '2026-09-27T19:00:00-07:00',
       date_label: 'WRONG DATE', time_label: '07:00 PM', tz: 'America/Los_Angeles' };
     assert.equal(vm.runInContext('kickoffLabel(game)', ctx), 'Sun, 9/27, 10:00 PM EDT');
@@ -26,7 +26,7 @@ test('Kickoff, details and update header use Eastern regardless of venue or view
     assert.doesNotMatch(details, /07:00|local|Los_Angeles|WRONG/);
     assert.equal(vm.runInContext('fmtET("2026-12-06T21:00:00Z")', ctx), '12/6, 4:00 PM EST');
     vm.runInContext('renderHeader({last_updated: game.kickoff_utc})', ctx);
-    assert.equal(nodes.get('updated').textContent, 'Updated 9/27, 10:00 PM EDT');
+    assert.match(nodes.get('updated').textContent, /^Snapshot Sun 9\/27 10:00 PM ET/);
   } finally {
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;

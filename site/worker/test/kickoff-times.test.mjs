@@ -107,6 +107,6 @@ test('actual NFL and CFB rows render Eastern followed by venue local time', () =
     const value = nodes.get('#table tbody').innerHTML;
     assert.match(value, /1:00 PM EST.*Local: 12:00 PM CST/s);
     assert.match(value, /class="sub kickoff-eastern"/); assert.match(value, /class="sub kickoff-local"/);
-    assert.match(value, /class="game-detail"/); assert.match(value, /\(N\)/);
+    assert.match(value, /class="game-detail controlbtn"/); assert.match(value, /\(N\)/);
   }
 });

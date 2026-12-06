@@ -274,9 +274,9 @@ def plan_from_env() -> dict[str, Any]:
     # Save observations separately from receipts. Never acknowledge a proposed
     # page here, or overwrite an unreadable marker with observational state.
     observed = {**previous, "heartbeat": {**health, "open": old_heartbeat.get("open") is True}}
-    # Only the unknown-observation window needs to survive between runs; a
-    # normal fresh tick writes nothing.
-    if not unreadable and health.get("unknown_since") != old_heartbeat.get("unknown_since"):
+    pause_changed = (health["status"] == "paused") != (old_heartbeat.get("status") == "paused")
+    # Persist the missing-clock window and pause transitions without acknowledging pages.
+    if not unreadable and (pause_changed or health.get("unknown_since") != old_heartbeat.get("unknown_since")):
         try:
             write_health(observed)
         except Exception:  # noqa: BLE001 - a first stale page can still be delivered

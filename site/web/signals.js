@@ -93,8 +93,5 @@ function renderSignals() {
     rows = currentGames();
     rows.sort((a, b) => decisionNum(b, "wind_mph") - decisionNum(a, "wind_mph"));
   }
-  document.getElementById("rowcount").textContent = rows.length
-    ? `${rows.length} ${preset ? preset.label : STATE.focus === "all" ? "inspected" : "signal / near-signal"} game${rows.length === 1 ? "" : "s"}`
-    : (preset ? `no ${preset.label} games this week` : "no signal / near-signal candidates");
   renderTable(rows, { keepOrder: STATE.sort == null });
 }

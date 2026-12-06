@@ -31,9 +31,9 @@ PathLike = Union[str, Path]
 CHUNK = 100
 D1_SQL_FILENAME = "d1_inserts.sql"
 
+GAME_IMPACT_COLS = ["gs_fg", "away_fg", "gs_fg_v2", "away_fg_v2"]
 GAME_COLS = ["game_id", "sport", "season", "week", "kickoff_utc", "kickoff_local", "tz", "home_id", "away_id",
-             "stadium_id", "neutral", "roof_state", "status", "source", "updated_at",
-             "gs_fg", "away_fg", "gs_fg_v2", "away_fg_v2"]  # impact columns: migrations/0004_v2.sql
+             "stadium_id", "neutral", "roof_state", "status", "source", "updated_at", *GAME_IMPACT_COLS]
 STADIUM_COLS = ["stadium_id", "name", "city", "state", "country", "lat", "lon", "elevation_m", "timezone",
                 "orientation_deg", "orientation_bucket", "orientation_src", "roof_type", "surface", "capacity",
                 "year_built", "avg_wind_static", "wind_vol_static", "wind_impact_static", "weakest_wind_effect",
@@ -90,7 +90,12 @@ def insert_ignore_sql(table: str, cols: Sequence[str], rows: Sequence[dict[str, 
 
 
 def upsert_sql(table: str, cols: Sequence[str], pk: Sequence[str], rows: Sequence[dict[str, Any]]) -> list[str]:
-    update = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in pk)
+    update = ", ".join(
+        f"{c}=CASE WHEN excluded.updated_at >= excluded.kickoff_utc AND games.kickoff_utc = excluded.kickoff_utc "
+        f"THEN COALESCE(games.{c}, excluded.{c}) ELSE excluded.{c} END"
+        if table == "games" and c in GAME_IMPACT_COLS else f"{c}=excluded.{c}"
+        for c in cols if c not in pk
+    )
     return [f"INSERT INTO {table} ({', '.join(cols)}) VALUES\n{_values(chunk, cols)}\n"
             f"ON CONFLICT({', '.join(pk)}) DO UPDATE SET {update};"
             for chunk in chunked(list(rows))]

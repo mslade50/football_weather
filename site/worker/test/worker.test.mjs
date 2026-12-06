@@ -184,6 +184,17 @@ test("api/status forwards Python heartbeat verdict without recomputing it", asyn
   assert.deepEqual((await response.json()).heartbeat_health, health);
 });
 
+test("board metadata and status expose the Worker collection switch", async () => {
+  for (const [value, paused] of [["1", true], ["0", false]]) {
+    const env = fakeEnv({ FOOTBALL_COLLECTION_PAUSED: value });
+    env.ODDS._store.set("board/meta.json", JSON.stringify({ collection_paused: !paused }));
+    for (const path of ["/data/meta.json", "/api/status"]) {
+      const response = await handleFetch(req(path, { headers: basic("a", "viewer-pw") }), env);
+      assert.equal((await response.json()).collection_paused, paused);
+    }
+  }
+});
+
 test("api/status shows the latest ops observation after a skipped build, or newer build after safe refresh", async () => {
   const env = fakeEnv();
   const old = { status: "fresh", evaluated_at: "2026-11-12T12:00:00Z" };

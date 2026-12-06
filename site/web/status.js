@@ -5,6 +5,7 @@
 // Server `meta.refresh` wins when the Worker computed it. Otherwise the
 // published ETA plus 90 minutes is the same rule /api/status uses.
 function refreshLate(meta) {
+  if (meta?.collection_paused) return null;
   const flag = meta && meta.refresh;
   if (flag && (flag.overdue || flag.missed)) return flag;
   if (typeof QUOTES !== "undefined" && QUOTES && typeof QUOTES.refreshOverdue === "function" && QUOTES.refreshOverdue(meta)) {
@@ -15,23 +16,21 @@ function refreshLate(meta) {
 
 function renderHeader(meta) {
   const ev = document.getElementById("event");
-  const parts = [];
-  if (meta.season) parts.push(`${meta.season}`);
-  if (meta.week != null) parts.push(`Week ${meta.week}`);
-  const counts = meta.sport_counts || {};
-  const cnt = ["nfl", "cfb"].filter((s) => counts[s] != null).map((s) => `${s.toUpperCase()} ${counts[s]}`).join(" · ");
-  ev.textContent = (parts.join(" · ") || "No run yet") + (cnt ? ` (${cnt})` : "");
+  const week = STATE.week ?? leagueWeek(meta, STATE.sport);
+  const count = selectedUpcomingGames().length;
+  ev.textContent = meta.run_id ? [week != null ? `Week ${week}` : "", `${count} upcoming`].filter(Boolean).join(" · ") : "";
 
   const upd = document.getElementById("updated");
+  upd.classList?.toggle("collection-paused", !!meta.collection_paused);
   if (meta.last_updated) {
-    const et = fmtET(meta.last_updated);
-    upd.textContent = `Updated ${et}`;
+    const et = fmtET(meta.last_updated, {tz: false, fmt: {weekday: "short"}}).replace(/,/g, "");
+    upd.textContent = `${meta.collection_paused ? "Collection paused · snapshot" : "Snapshot"} ${et} ET (${ageLabel(meta.last_updated)})`;
     const carried = carriedSportNotices(meta).map((notice) => notice.text).join(" ");
     upd.title = `run_id ${meta.run_id || "?"}` + (meta.git_sha ? ` · ${String(meta.git_sha).slice(0, 7)}` : "")
       + (meta.model_version ? ` · model ${meta.model_version}` : "")
       + (carried ? ` · ${carried}` : "");
   } else {
-    upd.textContent = "";
+    upd.textContent = meta.collection_paused ? "Collection paused" : "";
   }
   const nr = document.getElementById("nextrun");
   const late = refreshLate(meta);
@@ -39,29 +38,10 @@ function renderHeader(meta) {
     const when = meta.next_run_eta ? ` (expected ${fmtET(meta.next_run_eta)})` : "";
     nr.textContent = late.missed ? `· refresh missed${when}` : `· refresh overdue${when}`;
   } else {
-    nr.textContent = meta.next_run_eta ? `· next run ~${fmtET(meta.next_run_eta)}` : "";
+    nr.textContent = !meta.collection_paused && meta.next_run_eta ? `· next run ~${fmtET(meta.next_run_eta)}` : "";
   }
   if (nr.classList) nr.classList.toggle("overdue", !!late);
 
-  renderBookChips(meta.books || {});
-}
-
-function renderBookChips(books) {
-  const el = document.getElementById("bookchips");
-  if (!el) return;
-  el.hidden = true;
-  const order = [...BOOKS, ...Object.keys(books).filter((b) => !BOOKS.includes(b))];
-  el.innerHTML = order.filter((b) => b !== "consensus").map((b) => {
-    const bs = books[b] || {};
-    const status = bs.status || (bs.count > 0 ? "green" : "red");
-    const tip = [
-      `${bookLabel(b)}: ${bs.count != null ? bs.count + " lines" : "no data"}`,
-      bs.baseline != null ? `baseline ${bs.baseline}` : null,
-      bs.last_ok ? `last ok ${fmtShortET(bs.last_ok)}` : null,
-      bs.reason || null,
-    ].filter(Boolean).join(" · ");
-    return `<span class="chip ${esc(status)}" title="${esc(tip)}">${esc(bookLabel(b))}${bs.count != null ? ` ${bs.count}` : ""}</span>`;
-  }).join("");
 }
 
 // Run ids start with YYYYMMDDTHHMMSSZ. That clock is the earlier build when a
@@ -99,6 +79,7 @@ function renderBanners(meta) {
 }
 const HEALTH_RENDER = new WeakMap();
 function leagueWarningList(meta, refresh) {
+  if (meta?.collection_paused) return [];
   const rich = meta && (meta.retained_sports || meta.sport_counts);
   if (rich && typeof QUOTES !== "undefined" && QUOTES && typeof QUOTES.leagueBoardWarnings === "function") {
     return QUOTES.leagueBoardWarnings(meta) || [];
@@ -139,7 +120,7 @@ function renderStatusbar(meta) {
   const el = document.getElementById("statusbar");
   if (!el) return;
   const health = boardDiagnostics(meta), errors = health.items.filter(d => ["error", "critical"].includes(d.severity));
-  const state = health.ok ? "OK" : health.loads.length ? "Board unavailable" : "Degraded";
+  const state = health.loads.length ? "Board unavailable" : meta.collection_paused ? "" : health.ok ? "OK" : "Degraded";
   const publication = meta.publication_status === "manifest_verified" ? "Publication verified" : "Publication unverified";
   const quotes = meta.resident?.status === "fresh" ? `Resident quotes fresh${meta.resident.fresh_games != null ? ` (${meta.resident.fresh_games} games)` : ""}` : `Resident quotes ${meta.resident?.status || "unavailable"}`;
   const notices = health.items.length + health.red.length + health.amber.length;
@@ -158,7 +139,8 @@ function renderStatusbar(meta) {
   const late = refreshLate(meta);
   const latePill = late ? `<span class="pill warn">${late.missed ? "Refresh missed" : "Refresh overdue"}</span>` : "";
   const leaguePill = (health.leagues || []).length ? `<span class="pill warn">League board stale</span>` : "";
-  el.innerHTML = `<div class="health-overview"><span class="pill ${health.ok ? "ok" : "warn"}">${state}</span>${latePill}${leaguePill}
+  const statePill = state ? `<span class="pill ${health.ok ? "ok" : "warn"}">${state}</span>` : "";
+  el.innerHTML = `<div class="health-overview">${statePill}${latePill}${leaguePill}
       <span class="health-fact ${meta.publication_status === "manifest_verified" ? "" : "health-error"}">${publication}</span>
       <span class="health-fact ${meta.resident?.status === "fresh" ? "" : "health-error"}">${esc(quotes)}</span>
       ${errors.length ? `<b class="health-error">${errors.length} ${errors.length === 1 ? "failure" : "failures"}</b><span class="health-error health-critical">${esc(errors[0].component)}: ${esc(errors[0].reason.length > 96 ? errors[0].reason.slice(0, 96) + "…" : errors[0].reason)}</span>` : ""}</div>
@@ -338,12 +320,6 @@ function runsTableHtml(runs) {
   return `<div class="wrap"><table class="runs"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
 }
 
-// meta.book_health = {book: {sport: {rows, last_ok_utc, consecutive_empty, last_error}}}; absent -> null.
-function bookHealthFor(meta, book, sport) {
-  const bh = meta && meta.book_health;
-  const e = bh && typeof bh === "object" && bh[book] && typeof bh[book] === "object" ? bh[book][sport] : null;
-  return e && typeof e === "object" ? e : null;
-}
 function bookHealthHtml(meta) {
   const bh = meta && meta.book_health;
   if (!bh || typeof bh !== "object" || !Object.keys(bh).length) return `<span class="muted">No per-book health reported yet.</span>`;
@@ -379,11 +355,11 @@ async function renderStatus() {
   const hbHealth = sd.heartbeat_health || sd.meta?.heartbeat_health || meta.heartbeat_health || null;
   const hbClass = hbHealth?.status === "stale" ? "warn" : hbHealth?.status === "fresh" ? "ok" : "muted";
   const dataAge = ageHours(lastUpdated);
+  const paused = meta.collection_paused ?? sd.collection_paused;
   const refresh = sd.refresh || meta.refresh || (QUOTES?.refreshStatus ? QUOTES.refreshStatus(meta, Date.now(), sd.dispatch) : null);
-  const refreshLateNow = (refresh && (refresh.overdue || refresh.missed)) || QUOTES?.refreshOverdue(meta);
-  const boardMeta = typeof DATA !== "undefined" && DATA && DATA.meta ? DATA.meta : meta;
-  const leagueWarnings = leagueWarningList(boardMeta, refresh);
-  const dataClass = dataAge == null || dataAge > 20 || refreshLateNow ? "warn" : "ok";
+  const refreshLateNow = refreshLate({...meta, refresh, collection_paused: paused});
+  const leagueWarnings = leagueWarningList({...meta, collection_paused: paused}, refresh);
+  const dataClass = paused ? "muted" : dataAge == null || dataAge > 20 || refreshLateNow ? "warn" : "ok";
   const timings = sd.stage_timings || latest.stage_timings || latest.stage_timings_json || null;
   const currentMeta = meta.run_id && meta.run_id === (sd.run_id || sd.meta?.run_id);
   const degs = [...((currentMeta ? meta.degradations : sd.degradations)
@@ -409,13 +385,13 @@ async function renderStatus() {
           ["Git", `<span class="sub">${esc(String(sd.git_sha || meta.git_sha || "—").slice(0, 7))}</span>`],
           ["Model", esc(sd.model_version || meta.model_version || "—")],
           ["ECMWF", ecmwfSourceHtml(meta.ecmwf_opendata || sd.ecmwf_opendata || sd.meta?.ecmwf_opendata)],
-          ["Next run", nextEta ? esc(fmtET(nextEta)) : "—"],
+          ...(paused ? [] : [["Next run", nextEta ? esc(fmtET(nextEta)) : "—"],
           ["Refresh", refreshLateNow
             ? `<span class="pill warn">${refresh && refresh.missed ? "Missed" : "Overdue"}</span> <span class="sub">${esc((refresh && refresh.reason) || "Expected refresh is overdue; trigger outcome unknown")}</span>`
             : `<span class="pill ok">On time</span>`],
           ["League boards", leagueWarnings.length
             ? leagueWarnings.map((warning) => `<span class="pill warn">${esc(warning.reason || warning.sport)}</span>`).join(" ")
-            : `<span class="pill ok">No league board older than 3h</span>`],
+            : `<span class="pill ok">No league board older than 3h</span>`]]),
           ["Scope", esc(latest.scope || sd.scope || "—")],
           ["Duration", fmtSecs(latest.duration_s ?? sd.duration_s)],
         ])}
@@ -428,7 +404,7 @@ async function renderStatus() {
           ["Last cron", esc((hb && (hb.cron || hb.last_cron)) || "—")],
           ["Last dispatch", sd.dispatch ? `${esc(fmtET(sd.dispatch.ts))} · ${esc(sd.dispatch.reason || "unknown")}` : "Unknown (no receipt)"],
           ["Worker plan", esc((sd.dispatch?.plan && `${sd.dispatch.plan.sport || ""}/${sd.dispatch.plan.scope || ""}`) || "—")],
-          ["Stale rule", `<span class="sub">refresh overdue after expected run + 90 min; heartbeat verdict evaluated by pipeline${hbHealth?.threshold_hours != null ? ` after ${esc(hbHealth.threshold_hours)} h` : ""}</span>`],
+          ...(paused ? [] : [["Stale rule", `<span class="sub">refresh overdue after expected run + 90 min; heartbeat verdict evaluated by pipeline${hbHealth?.threshold_hours != null ? ` after ${esc(hbHealth.threshold_hours)} h` : ""}</span>`]]),
         ])}
         <h3>Stage timings</h3>
         ${stageTimingsHtml(timings)}

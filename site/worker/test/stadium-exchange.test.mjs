@@ -42,22 +42,18 @@ test('An old successful allocation cannot survive exact-total or started-status 
   f.ctx.game.status='in progress'; assert.equal(f.run('verifiedOffer(game)'),null);
 });
 
-test('Compact compass reuses known bearings and omits invented axis / direction', () => {
-  const f=fixture(); assert.match(f.run('tableStadiumHtml(game)'),/field axis 0 degrees; wind from 0 degrees/);
+test('Drawer compass reuses known bearings and omits missing axis and direction', () => {
+  const f=fixture(); assert.match(f.run('compassSvg(game)'),/field axis 0 degrees; wind from 0 degrees/);
   f.ctx.game.stadium.orient_deg=null; f.ctx.game.weather.wind_dir_deg=null;
-  const html=f.run('tableStadiumHtml(game)');
-  assert.match(html,/Axis unknown/); assert.match(html,/Direction unknown/);
+  assert.match(f.run('compassSvg(game)'),/field axis unknown; wind direction unknown/);
   assert.doesNotMatch(f.run('compassSvg(game)'),/class="field"|class="wind"/);
 });
 
-test('Book totals keep current under / price compact and evidence reachable in touch details', () => {
+test('Drawer odds show the saved total, both prices and source evidence', () => {
   const f=fixture();
   f.ctx.game.odds.kalshi={total:{line:46.5,under:-110,over:-105,open_line:48.5,open_under:-108,open_kind:'true_open',
     open_ts:'2026-10-10T12:00:00Z',updated_at:'2026-10-14T11:59:55Z',expires_at:'2026-10-14T12:00:10Z'}};
   f.run("BOOKS=['kalshi']");
-  const cell=f.run("bookTotalCell(game,'kalshi')");
-  assert.match(cell,/<b>46.5<\/b>/); assert.match(cell,/>-110</); assert.match(cell,/true opener/);
-  assert.doesNotMatch(cell,/>48.5</);
   const detail=f.run('oddsTable(game)');
-  assert.match(detail,/Updated:/); assert.match(detail,/2026-10-14T11:59:55/); assert.match(detail,/Provider expiry:/); assert.match(detail,/true opener/);
+  assert.match(detail,/46\.5.*o-105\/u-110/); assert.match(detail,/Updated:/); assert.match(detail,/2026-10-14T11:59:55/); assert.match(detail,/Provider expiry:/); assert.match(detail,/true opener/);
 });

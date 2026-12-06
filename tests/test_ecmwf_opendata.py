@@ -322,6 +322,7 @@ def test_build_flag_sets_the_fallback_mode(monkeypatch):
 
 
 def test_decode_round_trip_of_a_small_grib(tmp_path):
+    pytest.importorskip("eccodes")
     from eccodes import codes_grib_new_from_samples, codes_release, codes_set, codes_set_values, codes_write
 
     gid = codes_grib_new_from_samples("regular_ll_sfc_grib2")

@@ -1,13 +1,6 @@
 "use strict";
-// Table view: one row per GameCard. Columns: GAME (kickoff ET/local), STADIUM/WIND, TEMP, WIND, GUST, RAIN,
-// GS %, AWAY %, SIGNAL, SPREAD (consensus = avg of BetOnline/Pinnacle, src on hover),
-// TOTAL (consensus, Pinnacle-weighted), then one TOTAL column per book (baseline → now, under price
-// + edge chip on hover). Per-book SPREAD columns are hidden behind the "book spreads" checkbox
-// (#bookspreads, remembered in localStorage). The Book filter narrows the per-book columns.
-
+// Shared game table and price formatting for the board and drawer.
 const MOVE_EPS = 0.05;
-const BOOK_SPREADS_KEY = "fw.bookSpreads";
-let BOOK_SPREADS = loadBookSpreads();
 
 // Only the resolved stadium zone is venue evidence. GameCard.tz can default to
 // Eastern, and kickoff_local can carry the schedule provider's zone instead.
@@ -53,25 +46,6 @@ function kickoffClock(date, zone) {
   };
 }
 
-function loadBookSpreads() {
-  try { return localStorage.getItem(BOOK_SPREADS_KEY) === "1"; } catch (_) { return false; }
-}
-function saveBookSpreads(on) {
-  try { localStorage.setItem(BOOK_SPREADS_KEY, on ? "1" : "0"); } catch (_) { /* private mode / blocked storage */ }
-}
-// wired from app.js init: the header checkbox toggles the per-book SPREAD columns
-function setupTableControls() {
-  const el = document.getElementById("bookspreads");
-  if (!el) return;
-  el.checked = BOOK_SPREADS;
-  el.addEventListener("change", (e) => {
-    BOOK_SPREADS = !!e.target.checked;
-    saveBookSpreads(BOOK_SPREADS);
-    STATE.sort = null;   // ids are stable; reset anyway for a predictable order
-    render();
-  });
-}
-
 function moveTag(open, now, invert = false) {
   if (!isNum(open) || !isNum(now)) return "";
   const d = Number(now) - Number(open);
@@ -85,37 +59,20 @@ function openNow(open, now, fmt) {
   const n = isNum(now) ? fmt(now) : "—";
   return (isNum(open) && isNum(now) && Math.abs(open - now) < MOVE_EPS) ? n : `<span class="muted">${o}</span> → ${n}`;
 }
-function tierChip(e, game = null) {
+function tierChip(e) {
   if (!e || !isNum(e.edge_pts)) return "";
   const tier = e.tier || "none";
   const txt = (e.edge_pts >= 0 ? "+" : "") + Number(e.edge_pts).toFixed(1);
   const tip = `${e.side || ""} ${fmtLine(e.line)} @ ${fmtOdds(e.odds)} · fair ${fmtTotal(e.fair_line)} · ${tier}`
     + (isNum(e.confidence) ? ` · conf ${Number(e.confidence).toFixed(2)}` : "");
-  const age = game ? pricingAge(game) : "";
-  return `<span class="tierchip ${esc(tier)}${age ? " pricing-stale" : ""}" title="${esc(tip + (age ? ' · ' + age : ''))}">${txt}</span>`;
+  return `<span class="tierchip ${esc(tier)}" title="${esc(tip)}">${txt}</span>`;
 }
-function signalPill(sig, game) {
-  const record = game && publishedDecision(game);
-  if (!record) {
-    const label = (sig && sig.label) || "No Impact";
-    return `<span class="sig pending" style="background:#8b949e" title="Refresh pending">${esc(label)}</span><span class="sub muted">Refresh pending</span>`;
-  }
-  if (record.display_label === "Ineligible") return '<span class="muted">Ineligible</span>';
-  const label = record.display_label;
-  const flags = record.flags.length ? ` · ${record.flags.join(", ")}` : "";
-  const color = signalColor({color: record.display_color});
-  return `<span class="sig" style="background:${color}" title="${esc(label + flags)}">${esc(label)}</span>`;
-}
-
 function retainedForecastText(wx, now = Date.now()) {
   if (!wx.retained) return "";
   const stamp = wx.retained_from || wx.fetched_at;
   const minutes = Math.floor((now - Date.parse(stamp)) / 60000);
   const age = Number.isFinite(minutes) ? ` · ${minutes} min ago` : "";
   return `Forecast from ${fmtShortET(stamp)}${age} (${reasonText(wx.retained_reason)})`;
-}
-function retainedWeatherAttrs(wx) {
-  return wx.retained ? ` class="pricing-stale muted" title="${esc(retainedForecastText(wx))}"` : "";
 }
 function weatherCoverageHtml(g) {
   const wx = g.weather || {}, issues = [];
@@ -152,49 +109,23 @@ function totalBaselineLabel(g, quote, consensus = false) {
   if (seen && target) return seen > target ? "first seen (after T−6d)" : "T−6d";
   return "baseline (T−6d / first seen)";
 }
-function consensusSpreadCell(g) {
-  const c = g.consensus || {};
-  if (!isNum(c.spread_now) && !isNum(c.spread_open)) return `<td class="muted">—</td>`;
-  const hk = ++HK;
-  const f = g.fair || {};
-  const nBooks = marketCoverage(g, "spread");
-  HOVER[hk] = {
-    label: `Consensus spread (home) · ${gameLabel(g)}`,
-    lines: [
-      ["src", spreadSrcLabel(c.spread_src)],
-      ["open", fmtLine(c.spread_open)],
-      ["now", fmtLine(c.spread_now)],
-      ["spread coverage", `${nBooks} current main-line book${nBooks === 1 ? "" : "s"}${nBooks < 2 ? "; comparison needs at least 2" : ""}`],
-      ...(isNum(f.fair_spread) ? [["fair", fmtLine(f.fair_spread)]] : []),
-      ...pricingStatusLines(g),
-    ],
-  };
-  return `<td ${pricingStatusAttrs(g, spreadSrcLabel(c.spread_src))} data-hk="${hk}">${openNow(c.spread_open, c.spread_now, fmtLine)}${moveTag(c.spread_open, c.spread_now)}`
-    + `${nBooks < 2 ? ` <span class="sub" title="Fewer than two current main-line books; weather eligibility is independent">${nBooks === 1 ? "1 book" : "0 books"}</span>` : ""}</td>`;
-}
-function consensusTotalCell(g) {
-  const c = g.consensus || {};
-  if (!isNum(c.total_now) && !isNum(c.total_open)) return `<td class="muted">—</td>`;
-  const hk = ++HK;
-  const f = g.fair || {};
-  const baseline = totalBaselineLabel(g, c, true);
-  HOVER[hk] = {
-    label: `Consensus total · ${gameLabel(g)}`,
-    lines: [
-      ["ref", `${c.ref_book || "?"} (${marketCoverage(g, "total")} total books)`],
-      [baseline, fmtTotal(c.total_open)],
-      ...(c.total_open_ts ? [["baseline observed", fmtShortET(c.total_open_ts)]] : []),
-      ["now", fmtTotal(c.total_now)],
-      ...(isNum(f.fair_total) ? [["fair", fmtTotal(f.fair_total)]] : []),
-      ...pricingStatusLines(g),
-    ],
-  };
-  return `<td ${pricingStatusAttrs(g)} data-hk="${hk}">${openNow(c.total_open, c.total_now, fmtTotal)}${moveTag(c.total_open, c.total_now)}</td>`;
-}
 const PRICING_STALE_MS = 150 * 60000;
 function pricingAge(g, now = Date.now()) {
-  const age = now - Date.parse(g.fair?.priced_at);
+  return pricingAgeAt(g.fair?.priced_at, now);
+}
+function pricingAgeAt(stamp, now) {
+  const age = now - Date.parse(stamp);
   return Number.isFinite(age) && age > PRICING_STALE_MS ? `priced ${Math.floor(age / 60000)} min ago` : "";
+}
+function paintBetOnlineAges() {
+  const now = Date.now();
+  for (const el of document.querySelectorAll("[data-priced-at]")) {
+    const age = pricingAgeAt(el.dataset.pricedAt, now);
+    if (el.textContent === age) continue;
+    el.textContent = age;
+    el.parentElement.classList.toggle("pricing-stale", !!age);
+    el.parentElement.title = age;
+  }
 }
 function pricingStatusLines(g) {
   const age = pricingAge(g);
@@ -210,65 +141,10 @@ function quoteAgeText(ts, now = Date.now()) {
   if (!Number.isFinite(age) || age < 0) return "";
   return `observed ${Math.floor(age / 60000)} min ago`;
 }
-function blankOddsCell(g, bk, market, text) {
-  return `<td class="muted">${text}</td>`;
-}
-function bookSpreadCell(g, bk) {
-  const o = (g.odds || {})[bk];
-  const s = o && o.spread;
-  if (!s || (!isNum(s.home_line) && !isNum(s.open_line))) return blankOddsCell(g, bk, "spread", "—");
-  const e = edgeAt(g, bk, "spread");
-  const hk = ++HK;
-  HOVER[hk] = {
-    label: `${bookLabel(bk)} spread (home) · ${gameLabel(g)}`,
-    lines: [
-      ["open", `${fmtLine(s.open_line)} ${fmtOdds(s.open_odds)}`],
-      ["now", `${fmtLine(s.home_line)} ${fmtOdds(s.home_odds)} / ${fmtOdds(s.away_odds)}`],
-      ...(e ? [["fair", `${fmtLine(e.fair_line)} (${e.ref_book || "consensus"}, n=${e.n_books || "?"})`], ["edge", isNum(e.edge_pts) ? `${Number(e.edge_pts).toFixed(2)} pts · ${e.tier}` : "Comparison unavailable"]] : []),
-      ...(s.updated_at ? [["updated", fmtShortET(s.updated_at)]] : []),
-      ["quote age", quoteAgeText(s.source_updated_at || s.updated_at) || "Unknown"],
-      ...(bk === "betcris" ? [["quote status", "reference, not an entry"]] : []),
-      ...pricingStatusLines(g),
-    ],
-  };
-  return `<td class="book" data-hk="${hk}">${openNow(s.open_line, s.home_line, fmtLine)}${moveTag(s.open_line, s.home_line)}${tierChip(e, g)}</td>`;
-}
-function bookTotalCell(g, bk) {
-  const o = (g.odds || {})[bk];
-  const t = o && o.total;
-  if (!t || (!isNum(t.line) && !isNum(t.open_line) && !t.last_observed)) return blankOddsCell(g, bk, "total", "—");
-  const e = edgeAt(g, bk, "total");
-  const hk = ++HK;
-  const baseline = totalBaselineLabel(g, t);
-  // Display saved observations without promoting them into current pricing.
-  const observed = isNum(t.line) ? t : isNum(t.last_observed?.line) ? t.last_observed : null;
-  HOVER[hk] = {
-    label: `${bookLabel(bk)} total · ${gameLabel(g)}`,
-    lines: [
-      [baseline, `${fmtTotal(t.open_line)} u${fmtOdds(t.open_under)}`],
-      ...(t.open_ts ? [["baseline observed", fmtShortET(t.open_ts)]] : []),
-      ["now", `${fmtTotal(t.line)} o${fmtOdds(t.over)} / u${fmtOdds(t.under)}`],
-      ...(e ? [["fair", `${fmtTotal(e.fair_line)} (${e.ref_book || "consensus"}, n=${e.n_books || "?"})`], ["edge", isNum(e.edge_pts) ? `${Number(e.edge_pts).toFixed(2)} pts ${e.side || ""} · ${e.tier}` : "Comparison unavailable"]] : []),
-      ...(t.updated_at ? [["updated", fmtShortET(t.updated_at)]] : []),
-      ...(observed ? [["quote age", quoteAgeText(observed.source_updated_at || observed.updated_at) || "Unknown"],
-        ["quote status", observed === t ? (bk === "betcris" ? "reference, not an entry" : "observed at pricing") : observed.status || "unknown"]] : []),
-      ...pricingStatusLines(g),
-      ...(t.last_observed ? [["last observed (reference only)", `U ${fmtTotal(t.last_observed.line)} ${fmtOdds(t.last_observed.under)}`],
-        ["source clock", t.last_observed.updated_at || "Unknown"], ["reference status", t.last_observed.status]] : []),
-      ...(typeof backtestHover === "function" ? backtestHover(g) : []),   // Record / ROI by first-match bucket
-    ],
-  };
-  const evidence = HOVER[hk].lines.map(([label, value]) => `${label}: ${value}`).join("; ");
-  return `<td class="book compact-total" data-hk="${hk}"><button type="button" class="book-total-detail" data-game="${esc(g.game_id)}"
-    title="${esc(evidence)}" aria-label="${esc(bookLabel(bk) + ' total details; ' + evidence)}"><b>${observed ? fmtTotal(observed.line) : "—"}</b>
-    <span class="sub">${observed ? fmtOdds(observed.under) : "—"}</span></button></td>`;
-}
-
-// column spec: [label, title, sortKey(g) or null, cell(g) or null (fixed cells are built inline)]
 function totalPriceQuotes(g, side = null) {
   if (!(Date.parse(g.kickoff_utc) > Date.now())) return [];
   return ((g.total_prices || {}).quotes || []).filter(q => EXCHANGE_BOOKS.has(q.book)
-    && (!side || q.side === side) && (!STATE.book || q.book === STATE.book))
+    && (!side || q.side === side))
     .sort((a, b) => (Date.parse(quoteClock(b)) || 0) - (Date.parse(quoteClock(a)) || 0));
 }
 function pricePercent(value) { return isNum(value) ? `${(Number(value) * 100).toFixed(1)}%` : "—"; }
@@ -276,16 +152,39 @@ function roiLabel(value) { return `${value > 0 ? "+" : ""}${(value * 100).toFixe
 function totalPriceLabel(quote) {
   return `${quote.side === "under" ? "U" : "O"} ${fmtTotal(quote.line)} · ${fmtOdds(quote.odds)}`;
 }
-function coordinateLabel(g) { return stadiumCoordinates(g); }
-function tableStadiumHtml(g) {
-  const evidence = typeof stadiumSignalEvidence === "function" ? stadiumSignalEvidence(g) : [];
-  const hk = ++HK;
-  HOVER[hk] = {label: `Stadium history · ${gameLabel(g)}`, lines: evidence};
-  return `<td class="left stadium-cell" data-hk="${hk}"><button type="button" class="stadium-detail" data-game="${esc(g.game_id)}" aria-label="Stadium orientation, wind and historical signal details">
-    <span class="compass compact-compass">${typeof compassSvg === "function" ? compassSvg(g) : 'Diagram unavailable'}</span><span class="stadium-summary">${esc(g.stadium?.name || "Stadium unavailable")}
-    <span class="sub">${isNum(g.weather?.wind_fg) ? fmtNum(g.weather.wind_fg, 1) + ' mph' : 'Wind unavailable'} ${esc(g.weather?.wind_dir_fg || '')}</span>
-    ${!isNum(g.stadium?.orient_deg) ? '<span class="sub">Axis unknown</span>' : ''}${!isNum(g.weather?.wind_dir_deg) ? '<span class="sub">Direction unknown</span>' : ''}</span></button>
-    ${typeof stadiumSignalCompact === "function" ? stadiumSignalCompact(g) : ''}${typeof stadiumClimateCompact === "function" ? stadiumClimateCompact(g) : ''}${coordinateControl(g)}</td>`;
+function boardWeatherHtml(g) {
+  const wind = decisionNumber(g, "wind_mph"), dir = decisionNumber(g, "wind_dir_deg");
+  const rain = decisionNumber(g, "rain_mm"), temp = decisionNumber(g, "temp_f");
+  const bearing = dir === null ? "" : " " + ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(dir / 45) % 8];
+  const record = publishedDecision(g);
+  const reasons = (record?.discovery_reasons || []).map(code =>
+    reasonText(code, record.thresholds).replace(/^Watch · /, "")).join(" · ");
+  return `<div class="weather-values${forecastCurrent(g) ? "" : " muted"}" title="${esc(staleForecastText(g))}">
+    <span>${fmtNum(wind)} mph${bearing}</span><span>${fmtNum(rain)} mm</span><span>${fmtNum(temp, 0)} °F</span>
+  </div>${reasons ? `<span class="sub">${esc(reasons)}</span>` : ""}`;
+}
+
+function betOnlineHtml(g) {
+  const total = g.odds?.betonline?.total || {}, spread = g.odds?.betonline?.spread;
+  if (!isNum(total.open_line) && !isNum(total.line) && !isNum(spread?.home_line)) return '<span class="sub">Unavailable</span>';
+  const delta = isNum(total.line) && isNum(total.open_line) ? ` · ${fmtLine(total.line - total.open_line)} pts` : "";
+  const baseline = isNum(total.open_line) ? totalBaselineLabel(g, total).replace("true opener", "open") : "Opener unavailable";
+  return `<div ${pricingStatusAttrs(g)}><div>${fmtTotal(total.open_line)} → <b>${fmtTotal(total.line)}</b>${delta}</div>
+    <span class="sub">${esc(baseline)}${isNum(spread?.home_line) ? ` · home ${fmtLine(spread.home_line)}` : ""}</span>
+    ${g.fair?.priced_at ? `<span class="sub" data-priced-at="${esc(g.fair.priced_at)}">${esc(pricingAge(g))}</span>` : ""}</div>`;
+}
+
+function exchangeTotalsHtml(g) {
+  const best = ["under", "over"].map(side => g.total_prices?.[`best_${side}`]).filter(q => q && EXCHANGE_BOOKS.has(q.book));
+  return best.map(q => {
+    const age = Date.now() - Date.parse(q.depth_fetched_at);
+    const size = q.available_cash_stake ?? q.liquidity_dollars;
+    const verified = q.liquidity_status === "verified" && q.settlement_verified === true && q.fee_status === "current_fee_verified"
+      && finiteValue(size) && age >= 0 && age <= 30000
+      && (!q.expires_at || Date.parse(q.expires_at) > Date.now());
+    const depth = !verified ? "Depth unverified" : size < 500 ? "Thin depth" : "";
+    return `<div class="exchange-quote"><span><b>${totalPriceLabel(q)}</b> · ${esc(bookLabel(q.book))}</span>${depth ? `<span class="sub">${depth}</span>` : ""}</div>`;
+  }).join("") || '<span class="sub">No ranked exchange total</span>';
 }
 
 // ── sorting (pure; unit-tested in site/worker/test/table-sort.test.mjs) ──────
@@ -308,128 +207,60 @@ function sortGames(rows, key, dir) {
     || (kick(a) === kick(b) ? 0 : kick(a) < kick(b) ? -1 : 1)
     || String(a.game_id).localeCompare(String(b.game_id)));
 }
-// column spec: [label, title, sortKey, cell, id]; STATE.sort holds the id string so the sort survives
-// the Book filter / spread-column toggle changing the column set.
-const FIXED_COLUMN_IDS = ["game", "discovery", "stadium", "temp", "wind", "gust", "rain", "gs", "away", "signal", "spread", "total"];
-function sortColumnId(cols, id) { return cols.find((c) => c[4] === id) || null; }
-function warnBookHeader(label, bk, sport) {
-  const h = typeof bookHealthFor === "function" ? bookHealthFor(DATA.meta, bk, sport) : null;
-  if (!h || !(h.consecutive_empty > 0)) return {label, tip: ""};
-  const ok = h.last_ok_utc && typeof fmtShortET === "function" ? fmtShortET(h.last_ok_utc) : "never";
-  const tip = `${bookLabel(bk)}: 0 lines for ${h.consecutive_empty} run${h.consecutive_empty === 1 ? "" : "s"}, last OK ${ok}`
-    + (h.last_error ? ` — ${h.last_error}` : "");
-  return {label: `${label} ⚠`, tip};
-}
-function gameStarted(g) {
-  const code = gameStatusCode(g);
-  if (code === "final") return "Final";
-  if (code === "live") return "Live";
-  if (["cancelled", "postponed", "suspended", "tbd", "unknown"].includes(code)) return "";
-  const t = Date.parse(g.kickoff_utc);
-  return !Number.isNaN(t) && t < Date.now() ? "Live" : "";
-}
-function gameStateBadge(g) {
-  const s = gameStarted(g);
-  return s ? ` <span class="pill ${s === "Final" ? "ok" : "warn"} game-state" title="Game ${s === "Final" ? "finished" : "started"}">${s}</span>` : "";
-}
+const WATCH_GROUPS = [
+  ["signal", "Flag"], ["near", "Watch"], ["other", "Other games"],
+];
+const TABLE_COLUMNS = [
+  ["Matchup", "game", g => Date.parse(g.kickoff_utc)],
+  ["Weather", "weather", g => decisionNumber(g, "wind_mph")],
+  ["BetOnline total", "betonline", g => g.odds?.betonline?.total?.line],
+  ["Best exchange totals", "exchange", g => g.total_prices?.best_under?.line],
+  ["Stadium tools", "tools"],
+];
 
-function tableColumns(books, withSpreads = BOOK_SPREADS) {
-  const w = (k) => (g) => (g.weather && isNum(g.weather[k]) ? Number(g.weather[k]) : -Infinity);
-  const cons = (k) => (g) => (g.consensus && isNum(g.consensus[k]) ? Number(g.consensus[k]) : -Infinity);
-  const cols = [
-    ["Game", "Away @ Home · kickoff Eastern (EDT/EST), then stadium local time if different. Click for detail.", (g) => parseTs(g.kickoff_utc) ? parseTs(g.kickoff_utc).getTime() : 0],
-    ["Discovery", "Process screen: sustained wind or agreed heavy rain. Severity is separate", g => ({signal: 0, near: 1, moved: 2, unknown: 3, quiet: 4})[discoveryState(g).kind] ?? 5],
-    ["Stadium / wind", "Field axis and wind blowing from the reported bearing. Exact coordinates and retrospective same-venue signal records; details show rules and coverage.", coordinateLabel],
-    ["Temp", "Forecast temp °F at kickoff (3h mean)", w("temp_fg")],
-    ["Wind", "Forecast wind mph (3h mean) · direction", w("wind_fg")],
-    ["Gust", "Forecast gust mph", w("gust_fg")],
-    ["Rain", "Rain mm over kickoff..+2h · precip prob", w("rain_fg")],
-    ["GS %", "v1 game-score impact % (negative = under lean)", (g) => impactPct(g, "gs_fg_pct")],
-    ["Away %", "v1 away-team impact %", (g) => impactPct(g, "away_fg_pct")],
-    ["Signal", "Weather signal severity + matched filters", severityRank],
-    ["Spread", "Consensus spread (home) open → now = average of Betcris / BetOnline / Pinnacle (hover for the books used)", cons("spread_now")],
-    ["Total", "Consensus baseline → now. CFB targets kickoff minus 6 days, falling back to first observed if collected later; NFL uses first seen. Pinnacle-weighted.", cons("total_now")],
-  ];
-  cols.forEach((c, i) => { c[4] = FIXED_COLUMN_IDS[i]; });
-  for (const bk of books) {
-    if (withSpreads) {
-      cols.push([`${bookLabel(bk)} S`, `${bookLabel(bk)} spread open → now; chip = edge pts vs fair`,
-        (g) => { const e = edgeAt(g, bk, "spread"); return e && isNum(e.edge_pts) ? Math.abs(e.edge_pts) : -Infinity; },
-        (g) => bookSpreadCell(g, bk), `${bk}:s`]);
-    }
-    cols.push([`${bookLabel(bk)} T`, `${bookLabel(bk)} observed under total / price; age, status, baseline, source time and edge in hover or details`,
-      (g) => { const e = edgeAt(g, bk, "total"); return e && isNum(e.edge_pts) ? Math.abs(e.edge_pts) : -Infinity; },
-      (g) => bookTotalCell(g, bk), `${bk}:t`]);
-  }
-  return cols;
-}
-function impactPct(g, key) {
-  const v1 = g.impact && g.impact.v1;
-  return v1 && isNum(v1[key]) ? Number(v1[key]) : -Infinity;
-}
-
-// opts.keepOrder: caller already ordered rows (Signals presets) → skip the default kickoff sort
-function renderTable(rows, opts = {}) {
-  const thead = document.querySelector("#table thead");
-  const tbody = document.querySelector("#table tbody");
-  const books = STATE.book ? [STATE.book] : BOOKS;
-  const cols = tableColumns(books, BOOK_SPREADS);
-  const active = sortColumnId(cols, STATE.sort);
-  thead.innerHTML = "<tr>" + cols.map(([label, title, , , id]) => {
-    const on = !!active && active[4] === id;
-    const arrow = on ? (STATE.dir < 0 ? " ▾" : " ▴") : "";
-    const bk = /:[st]$/.test(id) ? id.replace(/:[st]$/, "") : null;
-    const warn = bk ? warnBookHeader(label, bk, STATE.sport) : {label, tip: ""};
-    return `<th data-col="${esc(id)}" tabindex="0" role="button" aria-sort="${on ? (STATE.dir < 0 ? "descending" : "ascending") : "none"}" class="sortable${warn.tip ? " book-warn" : ""}" title="${esc(warn.tip ? warn.tip + "\n" + title : title)}">${esc(warn.label)}${arrow}</th>`;
+// Signals presets can supply their own order within each group.
+function renderTable(rows, {keepOrder = false} = {}) {
+  const head = document.querySelector("#table thead"), body = document.querySelector("#table tbody");
+  head.innerHTML = "<tr>" + TABLE_COLUMNS.map(([label, id, key]) => {
+    const active = STATE.sort === id;
+    const direction = STATE.dir < 0 ? "descending" : "ascending";
+    return key ? `<th scope="col" aria-sort="${active ? direction : "none"}"><button type="button" class="column-sort" data-col="${id}">${label}${active ? (STATE.dir < 0 ? " ↓" : " ↑") : ""}</button></th>`
+      : `<th scope="col">${label}</th>`;
   }).join("") + "</tr>";
-  thead.querySelectorAll("th.sortable").forEach((th) => th.addEventListener("click", () => {
-    const c = th.dataset.col; STATE.dir = STATE.sort === c ? -STATE.dir : -1; STATE.sort = c; render();
+  head.querySelectorAll(".column-sort").forEach(button => button.addEventListener("click", () => {
+    const id = button.dataset.col;
+    STATE.dir = STATE.sort === id ? -STATE.dir : id === "game" ? 1 : -1;
+    STATE.sort = id;
+    render();
+    head.querySelector(`[data-col="${id}"]`)?.focus();
   }));
 
-  thead.querySelectorAll("th.sortable").forEach(th => th.addEventListener("keydown", e => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.click(); }
-  }));
   rows = rows.filter(g => upcomingGame(g) && (showAllBoardGames(STATE) || publishedDecision(g)?.discovery_state !== "ineligible"));
-  const sortCol = STATE.sort != null ? sortColumnId(cols, STATE.sort) : null;
-  if (sortCol) {
-    sortGames(rows, sortCol[2], STATE.dir);
-    // started/final games sink below upcoming ones regardless of the chosen column
-    if (rows.some(gameStarted)) rows = rows.filter((g) => !gameStarted(g)).concat(rows.filter(gameStarted));
-  } else if (!opts.keepOrder) {
-    rows.sort((a, b) => (parseTs(a.kickoff_utc) || 0) - (parseTs(b.kickoff_utc) || 0) || String(a.game_id).localeCompare(String(b.game_id)));
-  }
+  const sort = TABLE_COLUMNS.find(([, id]) => id === STATE.sort)?.[2];
+  if (sort) sortGames(rows, sort, STATE.dir);
+  else if (!keepOrder) sortGames(rows, TABLE_COLUMNS[0][2], 1);
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td class="empty" colspan="${cols.length}">${typeof LOAD_ERRORS !== "undefined" && (LOAD_ERRORS.meta || LOAD_ERRORS[STATE.sport]) ? "Game data unavailable; reload to retry." : "No eligible candidates for these filters. Inspect or Show all games to review quiet and unknown open-air games."}</td></tr>`;
+    const unavailable = typeof LOAD_ERRORS !== "undefined" && (LOAD_ERRORS.meta || LOAD_ERRORS[STATE.sport]);
+    const message = unavailable ? "Game data unavailable. Reload to retry." : "No upcoming games match these filters.";
+    body.innerHTML = document.getElementById("watch-summary")?.hidden === false ? ""
+      : `<tr><td class="empty" colspan="${TABLE_COLUMNS.length}">${message}</td></tr>`;
     return;
   }
-  tbody.innerHTML = rows.map((g) => {
-    const wx = g.weather || {};
-    const dome = isDome(g);
-    const v1 = (g.impact && g.impact.v1) || {};
-    const tds = [
-      `<td class="game" data-game="${esc(g.game_id)}"><button type="button" class="game-detail" data-game="${esc(g.game_id)}">${esc(gameLabel(g))}</button>${g.neutral ? ' <span class="sub">(N)</span>' : ""}${gameStateBadge(g)}${tableKickoffHtml(g)}</td>`,
-      `<td class="left">${discoveryHtml(g)}${signalPill(g.signal, g)}${weatherCoverageHtml(g)}</td>`,
-      tableStadiumHtml(g),
-      `<td${retainedWeatherAttrs(wx)}>${fmtNum(wx.temp_fg, 0)}</td>`,
-      `<td${retainedWeatherAttrs(wx)}>${fmtNum(wx.wind_fg, 1)}${wx.wind_dir_fg ? ` <span class="wx">${esc(wx.wind_dir_fg)}</span>` : ""}</td>`,
-      `<td${retainedWeatherAttrs(wx)}>${fmtNum(wx.gust_fg, 0)}</td>`,
-      `<td${retainedWeatherAttrs(wx)}>${fmtNum(wx.rain_fg, 1)}${isNum(wx.precip_prob) ? ` <span class="wx">${Math.round(Number(wx.precip_prob) * (wx.precip_prob <= 1 ? 100 : 1))}%</span>` : ""}</td>`,
-      `<td>${dome ? '<span class="muted">dome</span>' : fmtNum(v1.gs_fg_pct, 1)}</td>`,
-      `<td>${dome ? '<span class="muted">—</span>' : fmtNum(v1.away_fg_pct, 1)}</td>`,
-      `<td>${signalPill(g.signal, g)}</td>`,
-      consensusSpreadCell(g),
-      consensusTotalCell(g),
-    ];
-    for (const col of cols) { if (typeof col[3] === "function") tds.push(col[3](g)); }
-    return `<tr class="${dome ? "dome" : ""}${gameStarted(g) ? " started" : ""}" data-game="${esc(g.game_id)}">${tds.join("")}</tr>`;
-  }).join("");
-  tbody.querySelectorAll(".game-detail").forEach((button) => button.addEventListener("click", () => openDrawer(button.dataset.game)));
-  tbody.querySelectorAll(".stadium-detail, .book-total-detail").forEach(button => button.addEventListener("click", () => {
-    openDrawer(button.dataset.game);
-    if (button.classList.contains("stadium-detail")) {
-      const history = document.querySelector("#drawer-stadium-history details");
-      if (history) { history.open = true; history.querySelector("summary").focus(); }
-    }
-    if (button.classList.contains("book-total-detail")) document.getElementById("drawer-odds-heading")?.focus();
-  }));
+
+  const groups = {signal: [], near: [], other: []};
+  for (const g of rows) {
+    const kind = publishedDecision(g)?.discovery_state;
+    (kind === "signal" || kind === "near" ? groups[kind] : groups.other).push(g);
+  }
+  body.innerHTML = WATCH_GROUPS.map(([kind, label]) => groups[kind].length ? `
+    <tr class="watch-group ${kind}"><th colspan="${TABLE_COLUMNS.length}">${label} <span>${groups[kind].length}</span></th></tr>
+    ${groups[kind].map(g => `<tr class="watch-game" data-game="${esc(g.game_id)}">
+      <td class="matchup"><div class="matchup-heading"><strong>${esc(gameLabel(g))}${g.neutral ? " (N)" : ""}</strong>${watchBadge(g)}</div>
+        ${tableKickoffHtml(g)}<span class="sub stadium-name">${esc(g.stadium?.name || "Stadium unavailable")}</span></td>
+      <td class="weather-cell">${boardWeatherHtml(g)}</td>
+      <td class="betonline-cell"><span class="price-heading">BetOnline total</span>${betOnlineHtml(g)}</td>
+      <td class="exchange-cell"><span class="price-heading">Best exchange totals</span>${exchangeTotalsHtml(g)}</td>
+      <td class="game-tools">${coordinateControl(g, "table")}<button type="button" class="game-detail controlbtn" data-game="${esc(g.game_id)}" aria-label="${esc("Details for " + gameLabel(g))}">Details</button></td>
+    </tr>`).join("")}` : "").join("");
+  body.querySelectorAll(".game-detail").forEach(button => button.addEventListener("click", () => openDrawer(button.dataset.game)));
 }

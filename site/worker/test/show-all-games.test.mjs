@@ -54,7 +54,7 @@ test('Repeated NFL and CFB toggles show the same selected upcoming slate in map 
       assert.deepEqual(Array.from(h.ctx.tableIds),expected);
       h.run('renderTableOriginal(currentGames())');
       const html=h.nodes.get('#table tbody').innerHTML;
-      assert.equal((html.match(/class="game-detail"/g)||[]).length,expected.length);
+      assert.equal((html.match(/class="game-detail controlbtn"/g)||[]).length,expected.length);
       assert.match(html,/Closed roof/);
       if(sport==='cfb') assert.match(html,/Opening spread outside ±10/);
       h.run("STATE.view='map'; render()");
