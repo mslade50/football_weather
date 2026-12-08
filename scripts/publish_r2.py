@@ -10,6 +10,9 @@ attempts for an object fail. Concurrency is bounded to avoid overwhelming R2 or
 the GitHub runner while removing per-process latency from the serial upload loop.
 ``state --group pipeline`` uses the central state membership. ``backtest`` keeps
 the historical serial parquet-then-report order without publishing meta or state.
+``prune`` runs after the meta phase and its self-check: it applies the board
+generation retention rule (``pipeline.publication.prune_generations``), never
+fails the run, and ``--dry-run`` only reports what it would delete.
 """
 
 from __future__ import annotations
@@ -32,7 +35,13 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.outputs import r2  # noqa: E402
-from pipeline.publication import BUILD_PROTECTED_NAMES, prepare_generation, retain_unrebuilt_sports, verify_generation  # noqa: E402
+from pipeline.publication import (  # noqa: E402
+    BUILD_PROTECTED_NAMES,
+    prepare_generation,
+    prune_generations,
+    retain_unrebuilt_sports,
+    verify_generation,
+)
 
 ROOT = Path("data")
 MAX_WORKERS = 8
@@ -328,17 +337,51 @@ def _content_type(path: Path) -> str:
     }.get(path.suffix.lower(), "application/octet-stream")
 
 
+def _pre_run_generation(path: Path) -> list[str]:
+    """The generation live before this run (the rollback target), when known."""
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        generation = meta["publication"]["generation"]
+    except Exception:  # noqa: BLE001 - only adds a keep; the predecessor rule still applies
+        return []
+    return [generation] if isinstance(generation, str) else []
+
+
+def prune_phase(bucket: str, *, dry_run: bool = False, client: Any = None,
+                prev_meta: Path | None = None) -> dict:
+    """Apply the generation retention rule. Never raises; a skip deletes nothing."""
+    try:
+        if client is None:
+            cfg = s3_config()
+            if cfg is None:
+                print("::warning::Generation prune skipped: R2 S3 keys are not configured", file=sys.stderr)
+                return {"status": "skipped", "reason": "no S3 client", "deleted": 0}
+            client = get_client(cfg)
+        keep_also = _pre_run_generation(prev_meta if prev_meta is not None else ROOT / "state" / "prev_meta.json")
+        return prune_generations(client, bucket, dry_run=dry_run, keep_also=keep_also)
+    except Exception as exc:  # noqa: BLE001 - a prune must never fail a publish
+        print(f"::warning::Generation prune failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return {"status": "error", "deleted": 0}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("raw", "snapshots", "board", "state", "meta", "backtest"))
+    parser.add_argument("phase", choices=("raw", "snapshots", "board", "state", "meta", "backtest", "prune"))
     parser.add_argument("--bucket", default=os.environ.get("R2_BUCKET", "football-board"))
     parser.add_argument("--workers", type=int, default=MAX_WORKERS)
     parser.add_argument("--group", choices=tuple(r2.STATE_GROUPS))
+    parser.add_argument("--dry-run", action="store_true", help="prune only: report, delete nothing")
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= 32:
         parser.error("workers must be between 1 and 32")
     if args.group is not None and args.phase != "state":
         parser.error("--group is only valid for the state phase")
+    if args.dry_run and args.phase != "prune":
+        parser.error("--dry-run is only valid for the prune phase")
+    if args.phase == "prune":
+        result = prune_phase(args.bucket, dry_run=args.dry_run)
+        print(f"Generation prune {result['status']}: deleted {result.get('deleted', 0)} object(s)")
+        return 0
     try:
         keys = publish_phase(args.phase, args.bucket, workers=args.workers, group=args.group)
     except Exception as exc:

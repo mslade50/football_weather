@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 # Generic builds have stale snapshots of these other writers' live state.
 # Notification ledgers belong exclusively to the post-publication notifier,
@@ -398,3 +400,163 @@ def verify_generation(meta: dict, getter: Callable[[str], bytes | None]) -> dict
                 or canonical.get('sport_counts', {}).get(sport) != len(rows)):
             raise ValueError(f'{sport} verified publication identity/count mismatch')
     return manifest
+
+
+# ---- generation retention ----------------------------------------------------------
+
+GENERATIONS_PREFIX = "board/generations/"
+GENERATION_RETENTION_DAYS = 10
+DELETE_BATCH = 1000  # S3 DeleteObjects limit
+
+
+def _is_generation_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def plan_generation_prune(
+    objects: Iterable[tuple[str, datetime]],
+    pointed: str,
+    *,
+    keep_also: Iterable[str] = (),
+    retention_days: int = GENERATION_RETENTION_DAYS,
+) -> dict:
+    """Decide which whole generations to keep and which to delete.
+
+    ``objects`` is every ``(key, last_modified)`` under ``board/generations/``.
+    A generation's publish time is the newest LastModified of its objects. Kept:
+    the generation ``meta.json`` points to, the one published just before it,
+    any ``keep_also`` generation (the pre-run meta pointer) that exists, and every
+    generation published within ``retention_days`` of the NEWEST generation (not
+    of today, so a paused pipeline never ages out its last good boards). Keys
+    that are not ``board/generations/<64-hex>/<name>`` are ignored, never deleted.
+    Raises ``ValueError`` to fail closed; the caller then deletes nothing.
+    """
+    if not _is_generation_id(pointed):
+        raise ValueError("meta.json does not point to a generation")
+    keys: dict[str, list[str]] = {}
+    times: dict[str, datetime] = {}
+    for key, modified in objects:
+        if not key.startswith(GENERATIONS_PREFIX):
+            continue
+        generation, sep, name = key[len(GENERATIONS_PREFIX):].partition("/")
+        if not sep or not name or not _is_generation_id(generation):
+            continue
+        if not isinstance(modified, datetime) or modified.tzinfo is None:
+            raise ValueError(f"object has no usable LastModified: {key}")
+        keys.setdefault(generation, []).append(key)
+        if generation not in times or modified > times[generation]:
+            times[generation] = modified
+    if pointed not in keys:
+        raise ValueError(f"pointed generation {pointed} is not in the listing")
+    ordered = sorted(times, key=lambda g: (times[g], g))
+    newest = times[ordered[-1]]
+    cutoff = newest - timedelta(days=retention_days)
+    keep = {pointed}
+    position = ordered.index(pointed)
+    if position > 0:
+        keep.add(ordered[position - 1])
+    keep.update(g for g in keep_also if g in keys)
+    keep.update(g for g in ordered if times[g] >= cutoff)
+    delete = {g: sorted(keys[g]) for g in ordered if g not in keep}
+    return {
+        "pointed": pointed,
+        "newest": newest,
+        "cutoff": cutoff,
+        "keep": sorted(keep, key=lambda g: (times[g], g)),
+        "delete": delete,
+        "times": times,
+        "keys": sum(len(v) for v in delete.values()),
+    }
+
+
+def _list_generation_objects(client: Any, bucket: str) -> list[tuple[str, datetime]]:
+    objects: list[tuple[str, datetime]] = []
+    token: str | None = None
+    while True:
+        kwargs = {"Bucket": bucket, "Prefix": GENERATIONS_PREFIX}
+        if token:
+            kwargs["ContinuationToken"] = token
+        page = client.list_objects_v2(**kwargs)
+        for item in page.get("Contents") or []:
+            objects.append((item["Key"], item.get("LastModified")))
+        if not page.get("IsTruncated"):
+            return objects
+        token = page.get("NextContinuationToken")
+        if not token:
+            raise RuntimeError("listing truncated without a continuation token")
+
+
+def prune_generations(
+    client: Any,
+    bucket: str,
+    *,
+    dry_run: bool = False,
+    keep_also: Iterable[str] = (),
+    retention_days: int = GENERATION_RETENTION_DAYS,
+    log: Callable[[str], None] = print,
+) -> dict:
+    """Delete board generations outside the retention rule. Never raises.
+
+    Reads the live ``board/meta.json`` (so call it after the meta phase), lists
+    ``board/generations/`` only, and deletes whole generations in DeleteObjects
+    batches of 1000. Any read, parse or listing problem deletes nothing.
+    Returns a summary with ``status`` ``pruned``, ``dry-run``, ``skipped`` or ``error``.
+    """
+    try:
+        try:
+            body = client.get_object(Bucket=bucket, Key="board/meta.json")["Body"].read()
+            meta = json.loads(body)
+            pointed = meta["publication"]["generation"]
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            log(f"::warning::Generation prune skipped: board/meta.json unreadable ({type(exc).__name__}: {exc})")
+            return {"status": "skipped", "reason": "meta unreadable", "deleted": 0}
+        try:
+            objects = _list_generation_objects(client, bucket)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            log(f"::warning::Generation prune skipped: listing failed ({type(exc).__name__}: {exc})")
+            return {"status": "skipped", "reason": "listing failed", "deleted": 0}
+        try:
+            plan = plan_generation_prune(objects, pointed, keep_also=keep_also, retention_days=retention_days)
+        except ValueError as exc:
+            log(f"::warning::Generation prune skipped: {exc}")
+            return {"status": "skipped", "reason": str(exc), "deleted": 0}
+        doomed = [key for generation in plan["delete"] for key in plan["delete"][generation]]
+        for key in doomed:  # belt and braces: nothing outside board/generations/<id>/
+            generation = key[len(GENERATIONS_PREFIX):].split("/", 1)[0]
+            if not key.startswith(GENERATIONS_PREFIX) or generation not in plan["delete"] or generation in plan["keep"]:
+                log(f"::warning::Generation prune skipped: refusing to delete {key}")
+                return {"status": "skipped", "reason": "unsafe key", "deleted": 0}
+        log(
+            f"Generation prune: pointed {pointed[:12]}, newest {plan['newest'].isoformat()}, "
+            f"keep {len(plan['keep'])}, delete {len(plan['delete'])} generations ({len(doomed)} objects)"
+            + (" [dry run]" if dry_run else "")
+        )
+        summary = {"keep": plan["keep"], "delete": sorted(plan["delete"]), "objects": len(doomed)}
+        if dry_run or not doomed:
+            return {**summary, "status": "dry-run" if dry_run else "pruned", "deleted": 0}
+        deleted = 0
+        errors = 0
+        for start in range(0, len(doomed), DELETE_BATCH):
+            chunk = doomed[start:start + DELETE_BATCH]
+            try:
+                resp = client.delete_objects(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+                )
+            except Exception as exc:  # noqa: BLE001 - stop; the next publish retries
+                log(f"::warning::Generation prune stopped: delete failed ({type(exc).__name__}: {exc})")
+                return {**summary, "status": "error", "deleted": deleted}
+            failed = (resp or {}).get("Errors") or []
+            errors += len(failed)
+            deleted += len(chunk) - len(failed)
+            for item in failed[:5]:
+                log(f"::warning::Generation prune could not delete {item.get('Key')}: {item.get('Code')}")
+        log(f"Generation prune deleted {deleted} objects" + (f", {errors} failed" if errors else ""))
+        return {**summary, "status": "error" if errors else "pruned", "deleted": deleted}
+    except Exception as exc:  # noqa: BLE001 - a prune must never fail a publish
+        log(f"::warning::Generation prune failed: {type(exc).__name__}: {exc}")
+        return {"status": "error", "deleted": 0}

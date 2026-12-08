@@ -333,6 +333,12 @@ jobs:
       - name: Mark board published
         id: published
         run: echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Prune old board generations
+        # Retention: keep the generation board/meta.json points to, the one before
+        # it and every generation within 10 days of the newest. Never fails the run.
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python scripts/publish_r2.py prune
       - name: Notify published board
         if: ${{ inputs.safe_refresh != true && (inputs.scope || 'full') != 'weather' && env.FOOTBALL_TELEGRAM_ENABLED == '1' }}
         env:
@@ -583,6 +589,12 @@ jobs:
           python scripts/fetch_r2.py object board/meta.json data/check/meta.json
           python -m pipeline.outputs.r2 --self-check --run-id "$RUN_ID" \
             --meta-file data/check/meta.json --verify-generation --prev-meta data/state/prev_meta.json ${FORCE:+--force}
+      - name: Prune old board generations (playwright)
+        # Retention: keep the generation board/meta.json points to, the one before
+        # it and every generation within 10 days of the newest. Never fails the run.
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python scripts/publish_r2.py prune
       - name: Notify published board (playwright)
         if: ${{ inputs.safe_refresh != true && (inputs.scope || 'full') != 'weather' && env.FOOTBALL_TELEGRAM_ENABLED == '1' }}
         env:

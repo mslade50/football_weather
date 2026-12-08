@@ -225,6 +225,18 @@ def test_self_check_after_publish(text: str, name: str):
     assert "continue-on-error" not in step
 
 
+@pytest.mark.parametrize("job,suffix", [("light", ""), ("playwright", " (playwright)")])
+def test_generation_prune_follows_self_check_and_cannot_fail_the_run(text: str, job: str, suffix: str):
+    section = _job(text, job)
+    step = _step(section, "Prune old board generations" + suffix)
+    assert step.rstrip().endswith("run: python scripts/publish_r2.py prune")
+    assert "--dry-run" not in step
+    assert "continue-on-error: true" in step
+    assert section.index("Self-check published board" + suffix) < section.index("Prune old board generations" + suffix)
+    push = _step(section, "Push to R2" + suffix)
+    assert "prune" not in push
+
+
 def test_light_step_order(text: str):
     light = _job(text, "light")
     order = ["Fetch board state from R2", "Build board", "Retain unacknowledged D1 SQL",

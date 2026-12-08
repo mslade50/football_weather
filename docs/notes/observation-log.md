@@ -84,7 +84,8 @@ The real file showed why, and version 4 fixes it:
 - **Alternates were 85% of the rows** (about 19,000 per run: Kalshi and
   Polymarket ladders). Openers, latest, history, closings and weekly totals are
   all main-lines-only, and no query or parity area reads alternates, so they are
-  no longer logged; the raw captures keep them. Lost: alternate-line history.
+  no longer logged; the raw captures keep them for 10 days (R2 lifecycle rule on
+  `raw/`, owner decision 2026-12-08). Lost: alternate-line history beyond that.
 - **Rows were fat.** A row was ~816 bytes of columns (470-byte JSON payload,
   64-char ids, capture/run/source ids repeated) under five indexes. Now a row is
   the semantic columns plus an integer capture pointer, an implicit rowid in place
