@@ -19,6 +19,13 @@ POINT = (39.28, -76.62)
 NOW = datetime(2026, 10, 19, 16, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_sample_cache(tmp_path, monkeypatch):
+    # Even injected retrievers read and write real samples. Several tests use
+    # the same run and point but simulate different fields being available.
+    monkeypatch.setenv("ECMWF_OD_CACHE", str(tmp_path / "ecmwf"))
+
+
 def _grid(param: str, step: int, value: float, *, member: int | None = None) -> od.GridField:
     return od.GridField(
         param=param, step=step, lat0=50.0, lon0=260.0, dlat=-20.0, dlon=40.0,
@@ -57,7 +64,7 @@ def _retriever(calls: list[od.Request]):
 
 
 def _session(calls: list[od.Request]) -> od.OpenDataSession:
-    return od.OpenDataSession(retriever=_retriever(calls), fixed_run=RUN, cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"))
+    return od.OpenDataSession(retriever=_retriever(calls), fixed_run=RUN)
 
 
 def test_wind_temp_and_direction_use_meteorological_convention():
@@ -126,10 +133,7 @@ def test_ifs_06z_past_144h_uses_the_previous_00z_run():
     assert plan[1][0] == extended and far in plan[1][1]
     assert od.runs_for_hours("aifs-single", short, {far}) == [(short, {far})]
     calls: list[od.Request] = []
-    session = od.OpenDataSession(
-        retriever=_retriever(calls), fixed_run=short,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
-    )
+    session = od.OpenDataSession(retriever=_retriever(calls), fixed_run=short)
     parsed = session.point_forecasts([POINT], {POINT: {near, far}})
     ifs_runs = {call.run for call in calls if call.model == "ifs" and call.params == od.POINT_PARAMS}
     assert ifs_runs == {short, extended}
@@ -399,10 +403,7 @@ def test_ensemble_requests_oper_control_and_enfo_perturbed_members():
 def test_pre_cutover_control_still_uses_enfo_cf():
     calls: list[od.Request] = []
     old = datetime(2026, 5, 11, 0, tzinfo=timezone.utc)
-    session = od.OpenDataSession(
-        retriever=_retriever(calls), fixed_run=old,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
-    )
+    session = od.OpenDataSession(retriever=_retriever(calls), fixed_run=old)
     locations = session.ensemble_forecasts([POINT], {POINT: {old + timedelta(hours=48)}})
     assert calls[0].stream == "enfo" and calls[0].kind == "cf" and calls[0].role == "control"
     assert f"{od.ENS_MODEL}:control" in locations[POINT].members
@@ -417,10 +418,7 @@ def test_ensemble_keeps_perturbed_members_when_control_index_entries_are_missing
             raise od.OpenDataError("no control index entries")
         return base(request)
 
-    session = od.OpenDataSession(
-        retriever=retrieve, fixed_run=RUN,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
-    )
+    session = od.OpenDataSession(retriever=retrieve, fixed_run=RUN)
     locations = session.ensemble_forecasts([POINT], {POINT: {RUN + timedelta(hours=48)}})
     members = locations[POINT].members
     assert f"{od.ENS_MODEL}:control" not in members
@@ -439,7 +437,6 @@ def test_missing_native_steps_retry_the_nearest_published_steps(caplog):
 
     session = od.OpenDataSession(
         retriever=retrieve, fixed_run=RUN,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
         step_catalog=lambda _request: list(range(0, 145, 6)),
     )
     with caplog.at_level("WARNING"):
@@ -456,7 +453,6 @@ def test_ensemble_with_no_published_fields_returns_empty_and_logs(caplog):
 
     session = od.OpenDataSession(
         retriever=retrieve, fixed_run=RUN,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
         step_catalog=lambda _request: [],
     )
     with caplog.at_level("WARNING"):
@@ -473,7 +469,6 @@ def test_supplement_ensemble_degrades_when_no_fields_are_published(monkeypatch):
     ctx = RunContext(sport="nfl", run_id="t", git_sha="abc")
     ctx.weather_state["ecmwf_session"] = od.OpenDataSession(
         retriever=retrieve, fixed_run=RUN,
-        cache_dir=__import__("pathlib").Path("/tmp/ecmwf-test"),
         step_catalog=lambda _request: [],
     )
     monkeypatch.setenv("ECMWF_OPENDATA_FALLBACK", "force")
